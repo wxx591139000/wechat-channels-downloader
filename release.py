@@ -370,13 +370,60 @@ def stage_ca_sop(out_dir: Path):
         log(f"  ⚠ 拷贝 SOP PDF 失败: {e}")
 
 
+# 使用说明是给**最终用户**看的操作手册，不是开发日志 / 商务口径说明。
+# 下面这些特征一旦出现，说明又把"与用户使用无关的内容"写进去了。
+#   事故（2026-11-14）：整份说明堆满「v2.0.9 起…」「v2.0.18 已修复…」，
+#   加上打包时全文替换版本号，客户看到的是自相矛盾的句子。
+_USAGE_BANNED = (
+    (re.compile(r"v\d+\.\d+\.\d+"), "正文出现具体版本号（开发历史痕迹）"),
+    (re.compile(r"旧版（?v?\d"), "历史版本对比"),
+    (re.compile(r"(界面不能自配|发布方授权管控|厂家口径|内部)"), "内部口径"),
+    (re.compile(r"(PRODUCTS?_NO_TIER|_lic_key|_edition|ver[1-5]\b|"
+                r"product\s*==|has_feature|tier\b)"), "内部实现标识"),
+    (re.compile(r"(mitmproxy|gzip|Content-Encoding|object_nonce_id|"
+                r"单字节|码型|静默失败)"), "内部技术细节"),
+)
+
+
+def lint_usage_doc(text: str):
+    """检查使用说明里是否混入非用户内容。返回 [(行号, 原因, 行内容)]。"""
+    _title_rx = re.compile(r"^微信视频号下载器\s+v\d+\.\d+\.\d+\s*·\s*使用说明$")
+    bad = []
+    for i, line in enumerate(text.splitlines(), 1):
+        if _title_rx.match(line.strip()):   # 标题行的版本号是本版号，正常
+            continue
+        for rx, why in _USAGE_BANNED:
+            if rx.search(line):
+                bad.append((i, why, line.strip()))
+                break
+    return bad
+
+
 def stage_usage_instructions(out_dir: Path, v: tuple):
-    """把最新 usage_instructions_v*.txt 拷为 使用说明.txt，并更新版本号。"""
+    """把最新 usage_instructions_v*.txt 拷为 使用说明.txt，并更新版本号。
+
+    ★ 只在**标题行**替换版本号（count=1）。
+      历史实现是无差别全文 re.sub，把正文里所有形如 vX.Y.Z 的字样
+      全部改成当前版本 —— 结果打包出来的说明里出现
+      「旧版（v3.4.7 及以前）存在一个缺陷…v3.4.7 已修复」这种自相矛盾句，
+      客户看了只会更糊涂。见 docs/PITFALLS.md P72。
+    """
     cands = sorted(ROOT.glob("usage_instructions_v*.txt"))
     if not cands:
         return
-    text = cands[-1].read_text(encoding="utf-8")
-    text = re.sub(r"v\d+\.\d+\.\d+", f"v{v[0]}.{v[1]}.{v[2]}", text)
+    src = cands[-1]
+    text = src.read_text(encoding="utf-8")
+    vstr = f"v{v[0]}.{v[1]}.{v[2]}"
+    text, n = re.subn(r"(?m)^(微信视频号下载器\s+)v\d+\.\d+\.\d+",
+                      rf"\g<1>{vstr}", text, count=1)
+    if n == 0:
+        log("  ⚠ 使用说明标题行未找到版本号占位（应为"
+            "「微信视频号下载器 vX.Y.Z · 使用说明」），版本号未更新")
+    _bad = lint_usage_doc(text)
+    if _bad:
+        log(f"  ⚠ 使用说明含 {_bad.__len__()} 处「非用户内容」（建议改掉）：")
+        for _ln, _why, _txt in _bad[:6]:
+            log(f"      L{_ln} [{_why}] {_txt[:60]}")
     (out_dir / "使用说明.txt").write_text(text, encoding="utf-8")
 
 

@@ -30,7 +30,7 @@ gui = read(ROOT / "sphdl" / "gui.py")
 usage = read(ROOT / "usage_instructions_v20.txt")
 changelog = read(ROOT / "CHANGELOG.md")
 init = read(ROOT / "sphdl" / "__init__.py")
-pitfalls = read(REPO / "docs" / "PITFALLS.md")
+pitfalls = read(ROOT / "docs" / "PITFALLS.md")
 
 # ---------- 1. 版本号 ----------
 print("=" * 74)
@@ -111,10 +111,16 @@ print("\n" + "=" * 74)
 print("D 使用说明（客户可自助）")
 print("=" * 74)
 check("D1 有「清单不再增长」章节", "清单抓到几千条后不再增长" in usage)
-check("D2 有「删记录后抓不到」章节", "删了记录之后再也抓不到" in usage)
+# ★ 2026-11-14 口径变更：使用说明是给客户看的，不再写"旧版本缺陷/已修复"
+#   这类开发历史（见 PITFALLS P72）。改为校验**用户能照做的行为说明**。
+check("D2 说明了删记录后可以重新抓（行为，不写版本）",
+      "删记录时会同时解除记忆" in usage)
 check("D3 给出 3 种自助办法", usage.count("①") and "点一下视频号窗口" in usage)
 check("D4 批量拉取段有失焦提示", "自动翻页需要视频号窗口保持选中状态" in usage)
-check("D5 明确告知 v2.0.18 已修复", "v2.0.18 已修复" in usage)
+_usage_body = "\n".join(l for l in usage.splitlines()
+                        if not l.startswith("微信视频号下载器"))
+check("D5 不含开发历史式表述（无具体版本号/已修复）",
+      not re.search(r"v\d+\.\d+\.\d+", _usage_body) and "已修复" not in usage)
 
 # ---------- 6. 文档 ----------
 print("\n" + "=" * 74)
@@ -126,9 +132,9 @@ check("DOC2 PITFALLS 记录两个故障的区分法",
       "不要看到\"清单不动\"就套同一个结论" in pitfalls)
 check("DOC3 PITFALLS 记录 GBK 日志坑", "GBK" in pitfalls)
 check("DOC4 故障二分析报告存在",
-      (REPO / "docs" / "故障分析-清单停止增长-20261016.md").exists())
+      (ROOT / "docs" / "故障分析-清单停止增长-20261016.md").exists())
 check("DOC5 故障一分析报告存在",
-      (REPO / "docs" / "故障分析-清单不动-20261016.md").exists())
+      (ROOT / "docs" / "故障分析-清单不动-20261016.md").exists())
 
 # ---------- 7. 密钥纪律（红线）----------
 print("\n" + "=" * 74)
