@@ -224,11 +224,24 @@ def test_product_table():
           str(sorted(lic.PRODUCTS_NO_TIER)))
 
 
+def test_key_selfheal():
+    """发版后 release.py 会删掉 sphdl/_lic_key.py（不入库），
+    `license_tool.py init` 必须能**按原密钥**补齐，否则本地跑兼容校验
+    会看到"69 枚老码全失效"的假象（2026-11-14 踩过）。"""
+    tool = (ROOT / "tools" / "license_tool.py").read_text(
+        encoding="utf-8", errors="replace")
+    check("K1 init 在密钥已存在时能自愈重建校验文件",
+          "已按原密钥重建校验文件" in tool)
+    check("K2 自愈路径不轮换密钥（无 token_bytes 在 if 分支内）",
+          tool.index("已按原密钥重建校验文件") < tool.index("secrets.token_bytes"))
+
+
 def main():
     test_code_types()
     test_real_ledger()
     test_legacy_config()
     test_product_table()
+    test_key_selfheal()
     print(f"\n==== {PASS} passed, {FAIL} failed ====")
     return 1 if FAIL else 0
 

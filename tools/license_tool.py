@@ -65,9 +65,24 @@ def log(msg):
 
 def cmd_init(args):
     if SECRET_FILE.exists() and not args.force:
-        log(f"ℹ️  密钥已存在：{SECRET_FILE}（要重新生成请加 --force，"
-            "注意：换密钥会让已发出的授权码全部失效）")
-        return
+        # ★ 2026-11-14 修：release.py 构建完会**删掉** sphdl/_lic_key.py（不入库），
+        #   但密钥本体还在。原来这里直接 return，于是按文档跑 `init` 之后
+        #   本地 verify_code() 仍然全返回 None —— 看起来像"所有老码都失效"。
+        #   现在：密钥存在、但校验文件缺失/不一致 → 用**原密钥**补齐，绝不轮换。
+        try:
+            secret = bytes.fromhex(
+                SECRET_FILE.read_text(encoding="utf-8").strip())
+        except Exception as e:                      # noqa: BLE001
+            log(f"❌ 密钥文件内容非法（应为 hex）：{e}")
+            return 1
+        if not KEY_FILE.exists() or not _same():
+            KEY_FILE.write_text(_key_module(secret), encoding="utf-8")
+            log(f"✅ 密钥已存在，已按原密钥重建校验文件：{KEY_FILE}")
+            log("   （未更换密钥，已发出的授权码不受影响）")
+        else:
+            log(f"ℹ️  密钥已存在且校验文件一致：{SECRET_FILE}")
+            log("    （要更换密钥请加 --force，注意：换密钥会让已发出的授权码全部失效）")
+        return 0
     secret = secrets.token_bytes(32)
     SECRET_FILE.write_text(secret.hex(), encoding="utf-8")
     KEY_FILE.write_text(_key_module(secret), encoding="utf-8")
