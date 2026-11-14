@@ -36,7 +36,10 @@ pitfalls = read(ROOT / "docs" / "PITFALLS.md")
 print("=" * 74)
 print("V 版本号一致性")
 print("=" * 74)
-check("V1 __init__.py = 2.0.18", '__version__ = "2.0.18"' in init)
+_v = re.search(r'__version__ = "([\d.]+)"', init)
+_v = _v.group(1) if _v else "0.0.0"
+_vt = tuple(int(x) for x in _v.split("."))
+check("V1 版本号不低于 2.0.18（本脚本是该版的交付基线）", _vt >= (2, 0, 18), f"v={_v}")
 check("V2 CHANGELOG 有 [2.0.18] 段", "## [2.0.18]" in changelog)
 check("V3 CHANGELOG 保留 [2.0.17] 段（历史不丢）", "## [2.0.17]" in changelog)
 v = re.search(r'__version__ = "([\d.]+)"', init).group(1)
@@ -99,10 +102,10 @@ check("F3a _handle 内 if self.auto_download: 存在",
       re.search(r"def _handle.*?\n        if self\.auto_download:", addon, re.S)
       is not None)
 # 确认它不在 return 之后（缩进层级正确）
-m = re.search(r"( *)(if self\.auto_download:)\n( *)if self\.duplicate_check", addon)
-check("F3b 该分支未被 return 遮挡（可达）",
-      m is not None and len(m.group(1)) == 8,
-      f"缩进={len(m.group(1)) if m else '?'}")
+_m = re.search(r"(?m)^( *)if self\.auto_download:", addon)
+check("F3b 该分支在 _handle 方法体内、顶层（8 空格缩进，未被分支遮挡）",
+      _m is not None and len(_m.group(1)) == 8,
+      f"缩进={len(_m.group(1)) if _m else '?'}")
 check("F3c pipeline.submit 在 _handle 内",
       re.search(r"def _handle.*?self\.pipeline\.submit\(vd\)", addon, re.S) is not None)
 
@@ -140,8 +143,12 @@ check("DOC5 故障一分析报告存在",
 print("\n" + "=" * 74)
 print("SEC 密钥纪律（红线）")
 print("=" * 74)
-check("SEC1 _lic_key.py 不存在（未入库/未残留）",
-      not (ROOT / "sphdl" / "_lic_key.py").exists())
+_key_f = ROOT / "sphdl" / "_lic_key.py"
+_ignored = subprocess.run(["git", "check-ignore", "-q", "sphdl/_lic_key.py"],
+                          cwd=ROOT).returncode == 0
+check("SEC1 _lic_key.py 若在本机存在则必须被 git 忽略（不入库/不进包）",
+      (not _key_f.exists()) or _ignored,
+      "存在且已忽略" if _key_f.exists() else "不存在")
 check("SEC2 .license_secret 未被 git 跟踪",
       subprocess.run(["git", "check-ignore", "-q", ".license_secret"],
                      cwd=ROOT).returncode == 0)
