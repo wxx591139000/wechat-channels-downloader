@@ -361,7 +361,10 @@ class SphAddon:
         #   兜底：一个 cid 只能属于一个视频，已归属的绝不重复挂到别处。
         self._cid_owner = {}
         # ★ v2.2.23：静默失败诊断计数器（"抓不到"看门狗用）
-        self.stat_channels_hits = 0      # 微信页面请求数
+        self.stat_channels_hits = 0      # 微信域名请求数（含公众号等）
+        self.stat_channels_page_hits = 0  # ★ v3.4.9：其中**视频号页面**（channels.*）
+        self.stat_wx_other_hits = 0      # ★ v3.4.9：其余微信流量（公众号/埋点/CDN）
+        self._wx_host_hits = {}          # ★ v3.4.9：微信域名命中次数（弹窗展示）
         self.stat_tls_fail = 0           # 微信域名连接/TLS 失败数
         self.stat_captured = 0           # 本次会话捕获到的视频数
         self.stat_comment_payloads = 0   # 收到的评论 payload 数
@@ -630,12 +633,29 @@ class SphAddon:
         都不可能再被本工具自己的代码堵死（24h 连续播放需求）。"""
         req = flow.request
         # ★ v2.2.23：统计微信域名请求（供"抓不到"看门狗判断页面是否在活动）
+        #
+        # ★ v3.4.9（客户 2026-11-15 报障）：原来所有 *.qq.com 都算「视频号页面活动」，
+        #   于是客户只在公众号/微信后台心跳时也会被告知「视频号在活动，但抓不到」，
+        #   弹窗把人引向"重启微信、重开视频号"，白折腾一轮。
+        #   现在拆成两条：**视频号页面**（channels.weixin.qq.com，注入只认它）
+        #   与**其它微信流量**（mp.weixin.qq.com 埋点、地图定位、CDN…）。
+        #   只有前者 >0 才谈得上"页面在活动"。
         try:
             _h = (req.pretty_host or "").lower()
-            if ("weixin.qq.com" in _h or "qq.com" in _h
-                    or "weixinbridge.com" in _h):
+            _is_wx = ("weixin.qq.com" in _h or "qq.com" in _h
+                      or "weixinbridge.com" in _h)
+            if _is_wx:
                 self.stat_channels_hits += 1
                 self.stat_last_hit_ts = time.time()
+                if any(_h == b or _h.endswith("." + b)
+                       for b in config.BRIDGE_HOOK_HOSTS):
+                    self.stat_channels_page_hits += 1
+                else:
+                    self.stat_wx_other_hits += 1
+                # 域名命中榜（弹窗给客户看，客服一眼定位"他到底在刷什么"）
+                _cnt = self._wx_host_hits
+                if _h in _cnt or len(_cnt) < 40:
+                    _cnt[_h] = _cnt.get(_h, 0) + 1
         except Exception:
             pass
         # 顺带捕获微信 webview 的 UA：CDN 对含 MicroMessenger 的 UA 限速更宽，
@@ -958,12 +978,44 @@ class SphAddon:
         except Exception:
             pass
 
+    def reset_sniff_stats(self):
+        """开始新一轮嗅探时清零诊断计数（v3.4.9）。
+
+        ★ 为什么必须清零：这些计数原来只在构造时初始化一次，进程内跨多轮
+          嗅探一直累加。上一轮抓到过视频号页面 → page_hits 永远 >0，
+          下一轮客户没打开视频号时仍会被告知"页面在活动、钩子没挂上"，
+          与事实相反，客户按提示重启微信也修不好（2026-11-15 实例）。
+
+          stat_captured 故意**不重置**：它是"本次进程抓到过视频"的宽松语义，
+          保留它可以抑制"已经抓到过还反复弹诊断"的打扰。
+        """
+        self.stat_channels_hits = 0
+        self.stat_channels_page_hits = 0
+        self.stat_wx_other_hits = 0
+        self.stat_tls_fail = 0
+        self.stat_last_hit_ts = 0.0
+        try:
+            self._wx_host_hits.clear()
+        except Exception:                            # noqa: BLE001
+            self._wx_host_hits = {}
+
     def sniff_diagnostics(self) -> dict:
-        """给 GUI 看门狗用的诊断快照（v2.2.23）。"""
+        """给 GUI 看门狗用的诊断快照（v2.2.23）。
+
+        ★ v3.4.9：把「微信活跃」拆成「视频号页面」与「其它微信流量」，
+          并附最近命中的域名榜 —— 客户报"抓不到"时，客服看榜就知道
+          他当时到底在刷视频号还是在公众号/后台心跳，不用再猜。
+        """
         import time as _t
         age = (_t.time() - self.stat_last_hit_ts) if self.stat_last_hit_ts else -1
+        _top = sorted(getattr(self, "_wx_host_hits", {}).items(),
+                      key=lambda kv: -kv[1])[:6]
         return {
             "channels_hits": self.stat_channels_hits,
+            "channels_page_hits": self.stat_channels_page_hits,
+            "wx_other_hits": self.stat_wx_other_hits,
+            "wx_hosts": _top,
+            "injected": self.bridge_hooked_pages,
             "tls_fail": self.stat_tls_fail,
             "captured": self.stat_captured,
             "comments": self.stat_comment_payloads,

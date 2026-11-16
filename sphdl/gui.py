@@ -5055,6 +5055,9 @@ class App:
                     return          # 刚启动，给客户 25 秒操作时间
                 st = self.addon.sniff_diagnostics()
                 hits = st.get("channels_hits", 0)
+                page = st.get("channels_page_hits", 0)
+                other = st.get("wx_other_hits", 0)
+                peek = st.get("injected", 0)
                 fail = st.get("tls_fail", 0)
                 cap = st.get("captured", 0)
                 age = st.get("last_hit_age", -1)
@@ -5073,11 +5076,19 @@ class App:
                 if fail > 0:
                     self._wd_popup_shown = True
                     self._wd_last_warn = time.time()
-                    self._warn_capture_failed("tls", fail)
+                    self._warn_capture_failed("tls", fail, st)
+                # ★ v3.4.9：**先判"没有视频号页面"**，再谈"页面开太早"。
+                #   客户 2026-11-15 的日志就是这种：全程只有 mp.weixin.qq.com
+                #   埋点和地图定位，channels.weixin.qq.com 一次都没有，
+                #   却被告知"视频号在活动、页面开太早"，按提示重开微信三次也没用。
+                elif page == 0 and other >= 3 and age >= 0 and age < 180:
+                    self._wd_popup_shown = True
+                    self._wd_last_warn = time.time()
+                    self._warn_capture_failed("nopage", other, st)
                 elif hits >= 3 and age >= 0 and age < 120:
                     self._wd_popup_shown = True
                     self._wd_last_warn = time.time()
-                    self._warn_capture_failed("nohook", hits)
+                    self._warn_capture_failed("nohook", page or hits, st)
             except Exception:
                 pass
             finally:
@@ -5091,15 +5102,27 @@ class App:
         except Exception:
             pass
 
-    def _warn_capture_failed(self, kind: str, n: int):
+    def _warn_capture_failed(self, kind: str, n: int, st: dict | None = None):
         """（主线程）抓不到视频时的诊断提示。
 
         kind:
           "tls"    微信域名 TLS 握手失败 → 证书没生效 / 微信没重启
-          "nohook" 微信页面在活动但没抓到 → JS 未注入（页面开太早）或证书问题
+          "nopage" 只有其它微信流量（公众号/埋点/定位），**没有视频号页面请求**
+                   → 客户根本没在 PC 端打开「视频号」窗口（v3.4.9 新增）
+          "nohook" 视频号页面确实在活动，但钩子没挂上（页面开太早 / 证书）
         """
-        self.push_log("warn", f"⚠ 诊断：微信页面活动 {n} 次但没有抓到视频"
-                              f"（kind={kind}）")
+        st = st or {}
+        _top = st.get("wx_hosts") or []
+        _hosts_txt = "、".join(f"{h}({c})" for h, c in _top[:4]) or "无"
+        if kind == "tls":
+            _log = f"⚠ 诊断：微信域名 TLS 握手失败 {n} 次（kind=tls）"
+        elif kind == "nopage":
+            _log = (f"⚠ 诊断：只看到微信的其它流量 {n} 次，"
+                    f"**没有视频号页面请求**（kind=nopage）｜命中：{_hosts_txt}")
+        else:
+            _log = (f"⚠ 诊断：视频号页面活动 {n} 次但没有抓到视频"
+                    f"（kind={kind}）｜命中：{_hosts_txt}")
+        self.push_log("warn", _log)
 
         # ★ v2.8.1：同一个诊断窗只允许存在一个（不管谁调用）
         try:
@@ -5120,7 +5143,12 @@ class App:
         bar = tk.Frame(win, bg="#cf222e", height=44)
         bar.pack(fill="x")
         bar.pack_propagate(False)
-        tk.Label(bar, text="  检测到视频号在活动，但没抓到视频",
+        _bar_txt = {
+            "tls": "  证书没生效：微信流量解不开",
+            "nopage": "  没看到视频号页面：可能没打开 PC 端「视频号」",
+            "nohook": "  视频号页面在活动，但钩子没挂上",
+        }.get(kind, "  检测到视频号在活动，但没抓到视频")
+        tk.Label(bar, text=_bar_txt,
                  bg="#cf222e", fg="#ffffff",
                  font=("Microsoft YaHei UI", 11, "bold"),
                  anchor="w").pack(side="left", fill="both")
@@ -5134,8 +5162,15 @@ class App:
                    "  · 证书装了但**微信没有重启**（最常见）\n"
                    "  · 证书没装进「受信任的根证书颁发机构」\n"
                    "  · 杀毒软件拦截了证书\n\n")
+        elif kind == "nopage":
+            head = "⚠ 只看到微信的其它流量，没有视频号页面"
+            why = ("本工具没收到任何「视频号页面」的请求，说明视频号窗口没打开、"
+                   "或者你看的不是 PC 端视频号：\n"
+                   "  · **在电脑版微信里点左侧「视频号」，必须弹出单独的窗口**\n"
+                   "  · 手机上看视频号抓不到（流量不经过电脑）\n"
+                   "  · 公众号文章里的视频不等于视频号视频（那是另一个功能）\n\n")
         else:
-            head = "⚠ 微信页面在活动，但抓不到视频"
+            head = "⚠ 视频号页面在活动，但抓不到视频"
             why = ("页面已经打开了，但本工具的钩子没挂上，通常是：\n"
                    "  · **视频号页面是在【启动嗅探】之前打开的**（最常见）\n"
                    "  · 装完证书后微信没有重启\n"
@@ -5146,15 +5181,32 @@ class App:
                  wraplength=560, justify="left", anchor="w"
                  ).pack(fill="x")
 
-        steps = (
-            why
-            + "按顺序做一遍（1、2 步解决 90% 的情况）：\n"
-              "  1. 完全退出微信（托盘右键 → 退出），重新扫码登录\n"
-              "  2. 把视频号窗口整个关掉，重新打开视频号，再播放视频\n"
-              "  3. 仍不行：点【安装/检测】确认证书状态是「已安装」\n"
-              "  4. 仍不行：看压缩包里的 CA证书手动安装SOP.pdf 手动重装证书\n\n"
-              "说明：直播、以及部分「付费/私密」内容不提供可下载地址。"
-        )
+        # ★ v3.4.9：把"本次命中了哪些微信域名"摆在客户眼前 ——
+        #   客户截图发客服，一眼能分清「在刷公众号」还是「视频号没走代理」。
+        if _top:
+            tk.Label(body, text=f"本次命中的微信域名：{_hosts_txt}",
+                     bg="#ffffff", fg="#6b7280",
+                     font=("Microsoft YaHei UI", 9),
+                     wraplength=560, justify="left", anchor="w"
+                     ).pack(fill="x", pady=(6, 0))
+
+        if kind == "nopage":
+            _todo = ("按顺序检查（多数是第 1 步）：\n"
+                     "  1. 电脑版微信左侧点「视频号」→ 必须**弹出单独的窗口**，\n"
+                     "     在那个窗口里点开视频播放，不是看聊天/公众号\n"
+                     "  2. 确认嗅探在「运行中」（顶部按钮显示「■ 停止嗅探」）\n"
+                     "  3. 手机上的视频号抓不到：流量不经过电脑\n"
+                     "  4. 只想下公众号文章里的视频：请用「📄 公众号视频」那个入口\n\n"
+                     "说明：以上都做了还抓不到，请把「本次命中的微信域名」"
+                     "连同日志一起发给客服。")
+        else:
+            _todo = ("按顺序做一遍（1、2 步解决 90% 的情况）：\n"
+                     "  1. 完全退出微信（托盘右键 → 退出），重新扫码登录\n"
+                     "  2. 把视频号窗口整个关掉，重新打开视频号，再播放视频\n"
+                     "  3. 仍不行：点【安装/检测】确认证书状态是「已安装」\n"
+                     "  4. 仍不行：看压缩包里的 CA证书手动安装SOP.pdf 手动重装证书\n\n"
+                     "说明：直播、以及部分「付费/私密」内容不提供可下载地址。")
+        steps = why + _todo
         txt = tk.Text(body, height=9, width=56, wrap="word",
                       bg="#f6f8fa", fg="#1f2328", relief="flat",
                       font=("Microsoft YaHei UI", 10), cursor="arrow")
@@ -5184,7 +5236,11 @@ class App:
                           else "没检测到运行中的微信")
             win.destroy()
 
-        tk.Button(btns, text="帮我退出微信", command=_kill_wechat,
+        # ★ v3.4.9：kind=nopage 是"视频号窗口压根没开"，重启微信基本没用，
+        #   按钮文案别把人往错路上带。
+        tk.Button(btns,
+                  text="重启微信（可选）" if kind == "nopage" else "帮我退出微信",
+                  command=_kill_wechat,
                   bg="#cf222e", fg="#ffffff", relief="flat",
                   font=("Microsoft YaHei UI", 12, "bold"),
                   activebackground="#b01a26", activeforeground="#ffffff",
@@ -5212,6 +5268,14 @@ class App:
         if running:
             try:
                 self.engine_running = True
+                # ★ v3.4.9：每轮嗅探开始先清零诊断计数。
+                #   不清零的话上一轮抓到过视频号页面 → page_hits 永远 >0，
+                #   下一轮客户没打开视频号也会被告知"页面在活动、钩子没挂上"，
+                #   与事实相反（客户 2026-11-15 的日志正是这样被误导的）。
+                try:
+                    self.addon.reset_sniff_stats()
+                except Exception:
+                    pass
                 self._start_capture_watchdog()
             except Exception:
                 pass
