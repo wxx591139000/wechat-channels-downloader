@@ -1012,26 +1012,107 @@ class SniffEngine:
         return False
 
     def _selftest(self, port: int):
-        """经本机代理真发一次请求，区分「代理坏了」与「微信没走代理」（v3.4.10）。"""
+        """经本机代理真发一次请求，区分三种病因（v3.4.11）。
+
+        ★ v3.4.10 只分「通/不通」，漏掉了最坑的一档：**通，但慢到播放器放弃**。
+          客户 2026-11-16 的日志就是「代理自检通过（HTTP 200 / 11294ms）」，
+          工具因此告诉客户"代理没问题、是微信没走代理"，让客户去重启微信 ——
+          方向完全错了。真实病因是到微信域名的链路要 11 秒（IPv6 劣化）。
+          现在三档：
+            fast  → 代理好、微信没走它（继续按老文案引导）
+            slow  → 代理转发正常但链路卡 → **自动改走 IPv4 并重测**，用前后数字说话
+            fail  → 代理链路本身不通（杀毒/防火墙/Clash 抢代理）
+        """
+        from . import netfix
+        from .proxy_manager import SELFTEST_SLOW_MS, proxy_selftest_ms, selftest_verdict
+
         try:
-            from .proxy_manager import proxy_selftest
-            ok, detail = proxy_selftest(port)
+            ok, detail, ms = proxy_selftest_ms(port)
         except Exception as e:                            # noqa: BLE001
-            ok, detail = False, f"{type(e).__name__}: {e}"
+            ok, detail, ms = False, f"{type(e).__name__}: {e}", 0
+        verdict = selftest_verdict(ok, ms)
         try:
             self.app._proxy_selftest = (ok, detail)
+            self.app._proxy_selftest_verdict = verdict
         except Exception:
             pass
-        try:
-            if ok:
+
+        if verdict == "fast":
+            try:
                 self.app.push_log(
                     "ok", f"🔎 代理自检通过（经 {port} 访问微信域名：{detail}）"
                           "—— 代理本身没问题，收不到流量就是微信没走代理")
-            else:
+            except Exception:
+                pass
+            return
+
+        if verdict == "fail":
+            try:
                 self.app.push_log(
                     "warn", f"🔎 代理自检失败（{detail}）—— 代理链路本身不通，"
                             "先查杀毒软件/防火墙是否拦截本机端口，"
                             "以及是否装了 Clash/VPN 抢占了系统代理")
+            except Exception:
+                pass
+            return
+
+        # ---- slow：通，但慢到不能用 ----
+        try:
+            self.app.push_log(
+                "warn",
+                f"🔎 代理自检**通过但极慢**（{detail}）—— 转发是通的，"
+                "是到微信的链路卡住了。视频号要持续拉流，"
+                "这样必然提示「暂无法观看此视频，可尝试切换网络或检查是否配置代理」。")
+        except Exception:
+            pass
+
+        before = ms or 0
+        try:
+            patched = bool(netfix.status().get("patched"))
+        except Exception:                                 # noqa: BLE001
+            patched = False
+        if not patched:
+            try:
+                v, diag = netfix.diagnose_weixin_v6()
+            except Exception as e:                        # noqa: BLE001
+                v, diag = "unknown", f"探测异常 {type(e).__name__}"
+            try:
+                self.app.push_log("info", f"🩺 微信域名 IPv6/IPv4 实测：{diag}")
+            except Exception:
+                pass
+            if v in ("fail", "slow"):
+                try:
+                    netfix.install_prefer_ipv4(
+                        force=True,
+                        reason=f"代理到微信域名 {before}ms 过慢（{diag}）")
+                    self.app.push_log(
+                        "info", "🔧 已自动改为「只用 IPv4」并重测"
+                                "（不需要重启工具；仍打不开就点『停止嗅探』再『启动嗅探』一次）")
+                except Exception as e:                    # noqa: BLE001
+                    self.app.push_log(
+                        "debug", f"IPv4 兜底未生效：{type(e).__name__}: {e}")
+
+        # ---- 重测：用「改前 / 改后」两个数字给结论 ----
+        try:
+            ok2, detail2, ms2 = proxy_selftest_ms(port)
+        except Exception as e:                            # noqa: BLE001
+            ok2, detail2, ms2 = False, f"{type(e).__name__}: {e}", 0
+        try:
+            if ok2 and ms2 and ms2 <= SELFTEST_SLOW_MS:
+                gain = f"（{before}ms → {ms2}ms）" if before else f"（{detail2}）"
+                self.app.push_log(
+                    "ok", f"✅ 代理链路已恢复正常{gain} —— 现在可以重开视频号播放了。"
+                          "如果刚才视频号报过「暂无法观看」，关掉那个页面重新打开即可")
+            elif ok2:
+                self.app.push_log(
+                    "warn",
+                    f"⚠️ 改走 IPv4 后仍然慢（{detail2}）：不是 IPv6 的问题，"
+                    "是这台机器到微信的网络整体太差。请换网络（手机热点试一次）、"
+                    "退出 VPN/加速器，或让 IT 放开对 qq.com 的限速。")
+            else:
+                self.app.push_log(
+                    "warn", f"⚠️ 兜底重测失败（{detail2}）：代理链路已被打断，"
+                            "建议点『停止嗅探』再『启动嗅探』重来一次。")
         except Exception:
             pass
 
@@ -7799,6 +7880,16 @@ class App:
             return
         self._no_traffic_warned = True
 
+        # ★ v3.4.11：先看「代理到底有没有收到微信的连接」。
+        #   这一格决定文案方向，也决定要不要让客户去重启微信。
+        try:
+            conn = int(getattr(a, "connect_count", 0) or 0)
+        except Exception:                                 # noqa: BLE001
+            conn = 0
+        if conn:
+            self._warn_connected_but_stuck(now, started, a, conn)
+            return
+
         # 补充判定：系统代理是否真的指向我们（读注册表，失败不影响提示）
         proxy_ok, proxy_now = self._check_system_proxy()
         # ★ v3.4.10：把代理自检结论摆出来 —— 这句话能直接决定客户该查哪里
@@ -7841,6 +7932,72 @@ class App:
             lines.append("   应为 127.0.0.1:8899。若不对：点「停止嗅探」再"
                          "「启动嗅探」重设；仍不对多为安全软件/组策略拦截。")
         self.push_log("warn", "\n".join(lines))
+
+    def _warn_connected_but_stuck(self, now, started, a, conn):
+        """代理收到了微信的连接，但一条都没走通 → 是**链路卡**，不是配置错（v3.4.11）。
+
+        ★ 为什么必须单列这一支（2026-11-16 客户实例）：
+          日志里三句话同时成立 ——
+            · 「代理自检通过（HTTP 200 / **11294ms**）」
+            · 「已运行 60 秒，但没有任何流量经过代理」
+            · 客户那边视频号显示「暂无法观看此视频，可尝试切换网络或检查配置代理」
+          旧文案把这种归成「微信没走代理」，让客户反复「完全退出微信再重开」——
+          三次无效，因为**微信一直是配合的**：它老老实实连了 127.0.0.1:8899，
+          但每条 CONNECT 都卡在 mitmproxy 连上游（IPv6 劣化，11 秒）直到超时。
+          卡住的隧道既不算"视频流"也不算"页面注入"，于是被报成"零流量"。
+          → 这一支直接说清「连上了但走不通」，并把客户导向网络侧，而不是重启微信。
+        """
+        slow = int(getattr(a, "stat_slow_flows", 0) or 0)
+        slowest = int(getattr(a, "stat_slowest_ms", 0) or 0)
+        slowest_host = getattr(a, "stat_slowest_host", "") or ""
+        uperr = int(getattr(a, "stat_upstream_err", 0) or 0)
+        hosts = getattr(a, "_conn_hosts", {}) or {}
+        try:
+            top = sorted(hosts.items(), key=lambda kv: -kv[1])[:5]
+        except Exception:                                 # noqa: BLE001
+            top = []
+        host_txt = "、".join(f"{h}×{n}" for h, n in top) or "（未记录到域名）"
+        st_v = getattr(self, "_proxy_selftest_verdict", "")
+        if st_v == "slow":
+            st_txt = ("代理自检**通过但极慢** —— 与下面的现象完全吻合，"
+                      "已在上面自动改走 IPv4 并重测，请看「代理自检」那几行的前后数字。")
+        elif st_v == "fail":
+            st_txt = "代理自检**失败** —— 先解决本机端口被拦（杀毒/防火墙/Clash）。"
+        elif st_v == "fast":
+            st_txt = ("代理自检很快通过 —— 那问题多半在**上游服务器**这一侧："
+                      "微信的服务地址不可达（公司网络/运营商对 qq.com 的限制）。")
+        else:
+            st_txt = "代理自检结果还没出来（几秒后出现在上面）。"
+        tail = ""
+        if slowest:
+            tail = (f"\n· 慢请求（>{3000}ms）：{slow} 个，最慢 **{slowest}ms**"
+                    f"（{slowest_host or '?'}）")
+        lines = [
+            f"⚠️ 已运行 {int(now - started)} 秒：**代理确实收到了微信的连接**"
+            f"（HTTPS 隧道 {conn} 个），但**一条都没走通** —— 所以列表里没有视频。",
+            f"· 连接目标：{host_txt}",
+            f"· 上游失败：{uperr} 次{tail}",
+            st_txt,
+            "",
+            "这说明微信**已经在走代理了**，问题在「代理 → 微信服务器」这一段：",
+            "",
+            "① 最常见：IPv6 劣化（能连上、但慢到超时）",
+            "   → 工具已自动改走 IPv4 并重测，上面会给出「改前 → 改后」的毫秒数",
+            "   → 如果数字明显变小，关掉视频号页面重新打开即可",
+            "",
+            "② 改完仍慢 → 是这台机器到微信的网络太差",
+            "   → 用手机热点试一次（能抓就说明是原网络的问题）",
+            "   → 退出 VPN / 加速器 / 网游加速器",
+            "",
+            "③ 公司电脑：IT 可能对 qq.com 做了限速或审计代理",
+            "   → 把上面「连接目标」那几个域名给 IT 看",
+            "",
+            "★ 这种情况**不要再反复重启微信**（微信是配合的，重启一万次也一样）。",
+        ]
+        try:
+            self.push_log("warn", "\n".join(lines))
+        except Exception:                                 # noqa: BLE001
+            pass
 
     def _check_system_proxy(self):
         """读 Windows 系统代理设置，返回 (是否指向本机嗅探端口, 当前值)。
@@ -8256,6 +8413,7 @@ class App:
                 f"💓 嗅探运行中 | 钩子数据 {_age(a.last_bridge_ts)} "
                 f"(心跳×{a.hb_count} / 数据×{a.bridge_count}) | "
                 f"流活动 {_age(a.last_stream_ts)} | "
+                f"连接×{getattr(a, 'conn_count', 0)}/隧道×{getattr(a, 'connect_count', 0)} | "
                 f"循环延迟 {a.loop_delay_ms}ms | "
                 f"页面注入 {a.bridge_hooked_pages} 次 | 捕获 {a.capture_count} 个"
                 f"{batch_txt}{stall_txt}")

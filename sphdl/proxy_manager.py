@@ -288,23 +288,21 @@ def get_mitmproxy_certs():
     return d / "mitmproxy-ca-cert.pem", d / "mitmproxy-ca-cert.p12"
 
 
-def proxy_selftest(port: int, url: str = "https://mp.weixin.qq.com/",
-                   timeout: float = 6.0) -> tuple:
-    """经**本机代理**真实发一次 HTTPS 请求，判断代理链路通不通（v3.4.10）。
+# ★ v3.4.11：自检"通过但慢"的分界。正常 100~600ms；
+#   超过 3 秒说明链路已经坏到播放器必须放弃（客户实测 11294ms）。
+SELFTEST_SLOW_MS = 3000
 
-    返回 (ok, 说明)。ok=True 表示"代理能转发 + 能解密微信域名"。
 
-    ★ 为什么需要它：客户日志里最常见的两句话是
-      「没有任何流量经过代理」和「视频号提示检查代理配置」——
-      光看这两句无法区分是
-        ① 代理本身坏了（端口/防火墙/杀毒拦截），还是
-        ② 代理是好的、但微信没走它（PAC/组策略/微信没重启）。
-      自检用同一个端口、同一个域名请求一次：
-        自检失败 → ①，直接告诉客户查杀毒/防火墙；
-        自检成功 → ②，直接告诉客户是微信侧没走代理。
-      客服不用再猜，客户也不用反复重启微信试探。
+def proxy_selftest_ms(port: int, url: str = "https://mp.weixin.qq.com/",
+                      timeout: float = 6.0) -> tuple:
+    """同 proxy_selftest，但把耗时也返回：=(ok, 说明, 毫秒)=（v3.4.11）。
 
-    证书校验故意关掉：走的是自己的 mitmproxy，证书就是本工具签的。
+    ★ 为什么要毫秒：2026-11-16 客户日志里自检是
+      「HTTP 200 / **11294ms**」—— **通过，但慢到离谱**。
+      旧代码只判 ok，于是打了「代理本身没问题」，把客户送去重启微信；
+      真相是代理到微信域名每条都要 11 秒，视频号播放器早就超时放弃了
+      （提示「暂无法观看此视频，可尝试切换网络或检查是否配置代理」）。
+      → 通过 ≠ 可用，必须把耗时摆到判断里。
     """
     try:
         import ssl
@@ -319,9 +317,45 @@ def proxy_selftest(port: int, url: str = "https://mp.weixin.qq.com/",
         with opener.open(url, timeout=timeout) as r:
             code = r.status
         ms = int((time.time() - t0) * 1000)
-        return True, f"HTTP {code} / {ms}ms"
+        return True, f"HTTP {code} / {ms}ms", ms
     except Exception as e:                                # noqa: BLE001
-        return False, f"{type(e).__name__}: {e}"
+        ms = 0
+        return False, f"{type(e).__name__}: {e}", ms
+
+
+def selftest_verdict(ok: bool, ms: int) -> str:
+    """把自检结果归成三档：=fast= / =slow= / =fail=（纯函数，便于单测）。
+
+    ★ slow 的定义：能通但耗时 > SELFTEST_SLOW_MS。
+      这条不是"稍微慢一点"，而是**播放器已经放弃**的量级 ——
+      视频号首屏请求正常 100~600ms，客户实测 11294ms。
+    """
+    if not ok:
+        return "fail"
+    return "slow" if (ms or 0) > SELFTEST_SLOW_MS else "fast"
+
+
+def proxy_selftest(port: int, url: str = "https://mp.weixin.qq.com/",
+                   timeout: float = 6.0) -> tuple:
+    """经**本机代理**真实发一次 HTTPS 请求，判断代理链路通不通（v3.4.10）。
+
+    返回 (ok, 说明)。ok=True 表示"代理能转发 + 能解密微信域名"。
+    需要耗时请用 =proxy_selftest_ms=。
+
+    ★ 为什么需要它：客户日志里最常见的两句话是
+      「没有任何流量经过代理」和「视频号提示检查代理配置」——
+      光看这两句无法区分是
+        ① 代理本身坏了（端口/防火墙/杀毒拦截），还是
+        ② 代理是好的、但微信没走它（PAC/组策略/微信没重启）。
+      自检用同一个端口、同一个域名请求一次：
+        自检失败 → ①，直接告诉客户查杀毒/防火墙；
+        自检成功 → ②，直接告诉客户是微信侧没走代理。
+      客服不用再猜，客户也不用反复重启微信试探。
+
+    证书校验故意关掉：走的是自己的 mitmproxy，证书就是本工具签的。
+    """
+    ok, detail, _ms = proxy_selftest_ms(port, url=url, timeout=timeout)
+    return ok, detail
 
 
 def check_proxy_alive(port: int, timeout: float = 3.0) -> bool:

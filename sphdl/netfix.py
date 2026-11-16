@@ -29,6 +29,7 @@
 """
 
 import socket
+import ssl
 import time
 
 _ORIG_GETADDRINFO = None
@@ -131,7 +132,115 @@ def weixin_ipv6_reachable(timeout: float = 0.8):
     return verdict
 
 
-def install_prefer_ipv4(force: bool = False) -> bool:
+# ★ v3.4.11：微信域名 IPv6「能用但慢」的判定阈值。
+#   TCP 能连上 ≠ 能用 —— 客户 2026-11-16 的机器就是 TCP 握手成功（所以
+#   v3.4.10 的探活判"IPv6 正常"、不装补丁），但完整请求要 11294ms。
+NET_SLOW_MS = 2500
+# 探测单族单域名的预算（握手 + 首字节）
+_PROBE_TIMEOUT = 2.5
+
+
+def _probe_family(host: str, family: int, timeout: float = _PROBE_TIMEOUT):
+    """对指定地址族做「TCP 连接 + TLS 握手 + HTTP 首字节」全链路探测。
+
+    返回 (ok, ms, err)。ms 是**全链路**耗时，不是连接耗时 —— 这正是
+    v3.4.10 那版漏掉的东西：只测 connect，测不出劣化。
+
+    ★ 证书不校验：只量时间，不判真伪（校验会引入 CA 干扰，反而测不准）。
+    """
+    orig = _ORIG_GETADDRINFO or socket.getaddrinfo
+    try:
+        infos = orig(host, 443, family, socket.SOCK_STREAM)
+    except Exception as e:                            # noqa: BLE001
+        return False, 0, f"解析失败 {type(e).__name__}"
+    if not infos:
+        return False, 0, "无该族地址"
+    addr = infos[0][4][0]
+    t0 = time.time()
+    s = None
+    ss = None
+    try:
+        s = socket.socket(family, socket.SOCK_STREAM)
+        s.settimeout(timeout)
+        s.connect((addr, 443))
+        ctx = ssl._create_unverified_context()
+        ss = ctx.wrap_socket(s, server_hostname=host)
+        ss.settimeout(timeout)
+        ss.sendall(f"HEAD / HTTP/1.1\r\nHost: {host}\r\n"
+                   f"Connection: close\r\n\r\n".encode())
+        ss.recv(1)                                    # 首字节到手才算"能用"
+        return True, int((time.time() - t0) * 1000), ""
+    except Exception as e:                            # noqa: BLE001
+        return False, int((time.time() - t0) * 1000), type(e).__name__
+    finally:
+        for _x in (ss, s):
+            if _x is not None:
+                try:
+                    _x.close()
+                except Exception:                     # noqa: BLE001
+                    pass
+
+
+def judge_v6(v6_ok: bool, v6_ms: int, v4_ok: bool, v4_ms: int) -> str:
+    """纯函数：由「v6/v4 各自通不通、多快」判定 IPv6 该不该被弃用（v3.4.11）。
+
+    返回 "ok" / "fail" / "slow" / "unknown"：
+      · fail   —— v6 不通而 v4 通（典型半通）
+      · slow   —— v6 通，但 >NET_SLOW_MS 或比 v4 慢 3 倍且差 800ms 以上
+      · ok     —— v6 与 v4 相当
+      · unknown—— v4 也不通 / 都没测出 → 不据此改行为（避免瞎折腾）
+
+    ★ 为什么需要 slow 这一档：TCP 探活会把「握手成功但传输极慢」误判为正常，
+      而视频号是持续拉流，慢就等于打不开。
+    """
+    if not v4_ok:
+        return "unknown"                              # 参考系都没有，不判
+    if not v6_ok:
+        return "fail"
+    if v6_ms > NET_SLOW_MS:
+        return "slow"
+    if v6_ms > max(v4_ms * 3, v4_ms + 800) and v6_ms > 1200:
+        return "slow"
+    return "ok"
+
+
+def diagnose_weixin_v6(hosts=None, timeout: float = _PROBE_TIMEOUT):
+    """对微信域名做 v6/v4 全链路对比探测，返回 (verdict, detail)。
+
+    verdict: "ok" / "fail" / "slow" / "no_aaaa" / "unknown"
+    detail : 人话，直接进日志给客户看，例如
+             「channels.weixin.qq.com：IPv6 11294ms / IPv4 320ms（慢 35 倍）」
+
+    ★ 这条要跑 3 个域名 × 2 个族，最坏 ~15s —— 只能放后台线程，
+      **不要**放进启动路径（会把"启动嗅探"拖成十几秒）。
+    """
+    global _LAST_V6_FAIL
+    worst = ("ok", "")
+    seen_aaaa = False
+    for host in (hosts or _WEIXIN_PROBE_HOSTS):
+        v6_ok, v6_ms, v6_err = _probe_family(host, socket.AF_INET6, timeout)
+        if not v6_ok and v6_err == "无该族地址":
+            continue                                  # 没 AAAA，不参与判断
+        seen_aaaa = True
+        v4_ok, v4_ms, v4_err = _probe_family(host, socket.AF_INET, timeout)
+        v = judge_v6(v6_ok, v6_ms, v4_ok, v4_ms)
+        if v == "fail":
+            _LAST_V6_FAIL = f"{host} 的 IPv6 连不上"
+            return "fail", (f"{host}：IPv6 不通（{v6_err or '超时'}），"
+                            f"IPv4 {v4_ms}ms 正常")
+        if v == "slow":
+            ratio = f"，慢 {round(v6_ms / max(v4_ms, 1))} 倍" if v6_ms and v4_ms else ""
+            _LAST_V6_FAIL = f"{host} 的 IPv6 极慢（{v6_ms}ms）"
+            return "slow", (f"{host}：IPv6 {v6_ms}ms / IPv4 {v4_ms}ms{ratio}"
+                            "（能连上但根本跑不动）")
+        if worst[0] == "ok" and v6_ok:
+            worst = ("ok", f"{host}：IPv6 {v6_ms}ms / IPv4 {v4_ms}ms")
+    if not seen_aaaa:
+        return "no_aaaa", "微信域名没有 IPv6 记录（无需处理）"
+    return worst
+
+
+def install_prefer_ipv4(force: bool = False, reason: str = "") -> bool:
     """IPv6 不通时，让 getaddrinfo 只返回 IPv4。
 
     返回 True = 已装补丁（或本来就有 IPv6，无需装）。
@@ -147,7 +256,7 @@ def install_prefer_ipv4(force: bool = False) -> bool:
     if _INSTALLED:
         return True
     if force:
-        _REASON = "手动强制 IPv4"
+        _REASON = reason or "手动强制 IPv4"
     else:
         # ★ v3.4.10：探测本身抛异常时**按"IPv6 不可信"处理**（装补丁）。
         #   理由：探测失败的方向不重要，代价不对称 ——

@@ -33,6 +33,13 @@ from .parser import (extract_from_object_desc, iter_object_descs,
                      iter_object_desc_entries, extract_comments)
 from .util import mask_url, describe_capture
 
+# ★ v3.4.11：单条请求耗时多少算「链路卡」。
+#   取 3000ms —— 视频号页面首屏请求正常 100~600ms；超过 3 秒的请求
+#   播放器基本已经放弃（客户 v3.4.10 的实测是 11294ms）。
+SLOW_MS = 3000
+# 慢流最多记多少个域名样本（防止刷屏）
+_SLOW_HOSTS_MAX = 40
+
 # ④ 注入到 HTML 的 JS：包装 WeixinJSBridge.invoke，
 #    每次调用的参数与回调结果 POST 到本机代理（addon request() 截获）。
 _BRIDGE_JS_TEMPLATE = """
@@ -371,6 +378,26 @@ class SphAddon:
         self.stat_captured = 0           # 本次会话捕获到的视频数
         self.stat_comment_payloads = 0   # 收到的评论 payload 数
         self.stat_last_hit_ts = 0.0      # 最近一次微信页面请求时间
+        # ★ v3.4.11：**连接级**统计 —— 补上「连上了但没走通」这一格
+        #
+        #   背景（2026-11-16 客户 v3.4.10 报障，日志见 tests/fixtures/）：
+        #     · 代理自检 **通过**，但耗时 **11294ms**（正常 <1s）
+        #     · 画面提示「已运行 60 秒，但没有任何流量经过代理」
+        #     · 客户那边视频号 **打不开**（「暂无法观看此视频…」）
+        #   这三条同时成立只有一种解释：**微信确实连了代理，但每条请求都卡在
+        #   mitmproxy 连上游（IPv6 半通/劣化）**，最后超时。
+        #   而旧统计只看「视频流 206 / 页面注入 / 捕获」——
+        #   卡住的 CONNECT 三项都不计，于是把「连上了但全卡住」
+        #   报成「没有流量经过代理」，把客户推向"重启微信"这条错误的路。
+        #   → 现在 client_connected / http_connect 单独计数，慢流单独计时。
+        self.conn_count = 0              # 客户端 TCP 连接到代理的次数
+        self.connect_count = 0           # 其中 HTTPS 隧道（CONNECT）请求数
+        self._conn_hosts = {}            # CONNECT 目标域名榜（弹窗展示，≤40）
+        self.stat_upstream_err = 0       # 上游连接失败/超时次数（error 钩子，全量）
+        self.stat_slow_flows = 0         # 完成但耗时 >SLOW_MS 的请求数
+        self.stat_slowest_ms = 0         # 最慢一次请求耗时
+        self.stat_slowest_host = ""      # 最慢那次的域名
+        self._t0_meta_key = "sphdl_t0"   # flow.metadata 里的起始时间键
         self.seen = set()          # 兼容旧契约：canonical key = video_id 或 (url, decode_key)
         # ★ v3.4.4：别名索引 —— 同一条视频的 oid/md5/nonce/url 全部指到同一个
         #   canonical key。任一别名命中即判重（详见 sphdl/dedup.py）。
@@ -626,6 +653,56 @@ class SphAddon:
             except Exception:
                 pass
 
+    # ---------- ★ v3.4.11 连接级探针（把「零流量」口径补真）----------
+    def client_connected(self, client):
+        """任何 TCP 连到代理的客户端都计一次 —— 包括还没发出请求就断开的。
+
+        ★ 为什么不能用 request() 代替：客户报「零流量」时，我们真正要知道的是
+          「微信到底连没连我们」。如果只剩 request() 计数，那么
+          「连上了、但 CONNECT 卡在上游超时」会显示为 0，
+          和「微信压根没连」在日志里长得一模一样，
+          而这两者的解法完全相反（一个改网络，一个重启微信）。
+        """
+        try:
+            self.conn_count += 1
+        except Exception:                             # noqa: BLE001
+            pass
+
+    def http_connect(self, flow):
+        """HTTPS 隧道请求（CONNECT host:443）—— 微信走代理的铁证。
+
+        在 mitmproxy 里这个钩子早于建上游连接触发，所以
+        **即使上游完全连不通**，这里也会留下计数。
+        """
+        try:
+            self.connect_count += 1
+            h = (flow.request.pretty_host or "").lower()
+            c = self._conn_hosts
+            if h and (h in c or len(c) < _SLOW_HOSTS_MAX):
+                c[h] = c.get(h, 0) + 1
+            # CONNECT 的耗时 = 「建隧道去上游」花了多久 —— IPv6 半通就卡在这一步，
+            # 所以这里也要起始时刻（error() 会把差值记成慢流/最慢）。
+            if flow.metadata is None:
+                flow.metadata = {}
+            flow.metadata[self._t0_meta_key] = time.time()
+        except Exception:                             # noqa: BLE001
+            pass
+
+    def _note_latency(self, flow, t0_key=None):
+        """记一条请求的耗时；超过 SLOW_MS 计入慢流统计（O(1)，异常全吞）。"""
+        try:
+            t0 = (flow.metadata or {}).get(t0_key or self._t0_meta_key)
+            if not t0:
+                return
+            ms = int((time.time() - t0) * 1000)
+            if ms > self.stat_slowest_ms:
+                self.stat_slowest_ms = ms
+                self.stat_slowest_host = (flow.request.pretty_host or "")[:80]
+            if ms > SLOW_MS:
+                self.stat_slow_flows += 1
+        except Exception:                             # noqa: BLE001
+            pass
+
     # ---------- ① JS 回调通道 + ④ bridge 钩子回传 ----------
     def request(self, flow: http.HTTPFlow):
         """运行在 mitmproxy asyncio 事件循环上 —— 只做 O(1) 的事，绝不阻塞！
@@ -634,6 +711,15 @@ class SphAddon:
         payload 钩子耗时 ~4ms。无论 payload 多大、循环多忙，捕获链路
         都不可能再被本工具自己的代码堵死（24h 连续播放需求）。"""
         req = flow.request
+        # ★ v3.4.11：记起始时刻（O(1)），response()/error() 用差值算耗时，
+        #   用于识别「代理收到了请求、但每条都要 10 秒」这种链路劣化。
+        try:
+            if flow.metadata is None:
+                flow.metadata = {}
+            flow.metadata[self._t0_meta_key] = time.time()
+            # 客户端建连到发出请求的时间差 = 握手/排队耗时（也能暴露卡顿）
+        except Exception:                             # noqa: BLE001
+            pass
         # ★ v2.2.23：统计微信域名请求（供"抓不到"看门狗判断页面是否在活动）
         #
         # ★ v3.4.9（客户 2026-11-15 报障）：原来所有 *.qq.com 都算「视频号页面活动」，
@@ -979,6 +1065,14 @@ class SphAddon:
                             f"{(flow.error or '')[:120]}")
         except Exception:
             pass
+        # ★ v3.4.11：上游失败全量计数 + 耗时 —— 「连了代理但走不通」的直接证据。
+        #   与 stat_tls_fail 的区别：那个只数微信域名（判证书用），
+        #   这个数所有域名（判链路用），并且记下最慢/失败的那条。
+        try:
+            self.stat_upstream_err += 1
+            self._note_latency(flow)
+        except Exception:                             # noqa: BLE001
+            pass
 
     def reset_sniff_stats(self):
         """开始新一轮嗅探时清零诊断计数（v3.4.9）。
@@ -996,6 +1090,18 @@ class SphAddon:
         self.stat_wx_other_hits = 0
         self.stat_tls_fail = 0
         self.stat_last_hit_ts = 0.0
+        # ★ v3.4.11：连接级统计同样每轮清零（否则上一轮的"隧道 N 个"
+        #   会让本轮"微信没连代理"被误判成"链路卡"，诊断又回到猜）
+        self.conn_count = 0
+        self.connect_count = 0
+        self.stat_upstream_err = 0
+        self.stat_slow_flows = 0
+        self.stat_slowest_ms = 0
+        self.stat_slowest_host = ""
+        try:
+            self._conn_hosts.clear()
+        except Exception:                            # noqa: BLE001
+            self._conn_hosts = {}
         try:
             self._wx_host_hits.clear()
         except Exception:                            # noqa: BLE001
@@ -1012,11 +1118,21 @@ class SphAddon:
         age = (_t.time() - self.stat_last_hit_ts) if self.stat_last_hit_ts else -1
         _top = sorted(getattr(self, "_wx_host_hits", {}).items(),
                       key=lambda kv: -kv[1])[:6]
+        _top_conn = sorted(getattr(self, "_conn_hosts", {}).items(),
+                           key=lambda kv: -kv[1])[:6]
         return {
             "channels_hits": self.stat_channels_hits,
             "channels_page_hits": self.stat_channels_page_hits,
             "wx_other_hits": self.stat_wx_other_hits,
             "wx_hosts": _top,
+            # ★ v3.4.11：连接级（区分"没连代理"与"连了但全卡住"）
+            "conn_count": self.conn_count,
+            "connect_count": self.connect_count,
+            "conn_hosts": _top_conn,
+            "upstream_err": self.stat_upstream_err,
+            "slow_flows": self.stat_slow_flows,
+            "slowest_ms": self.stat_slowest_ms,
+            "slowest_host": self.stat_slowest_host,
             "injected": self.bridge_hooked_pages,
             "tls_fail": self.stat_tls_fail,
             "captured": self.stat_captured,
@@ -1337,6 +1453,8 @@ class SphAddon:
         resp = flow.response
         if resp is None:
             return
+        # ★ v3.4.11：先算耗时（含流式响应 —— 流式照样能暴露链路劣化）
+        self._note_latency(flow)
         # ★ v3.4.1：流式响应不保存 body（这是流式的定义）。
         #   下面所有基于 content 的判断对它都是空转，而且 `len(content)` 会
         #   恒为 0 —— 日志会误报「0B」。所以分开处理：先记流活动，再返回。
