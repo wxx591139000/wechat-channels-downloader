@@ -932,11 +932,18 @@ class SniffEngine:
         self._running = True
         # ★ v2.2.4：IPv6 不通时让解析只回 IPv4
         #   （微信域名有 AAAA 记录，mitmproxy 连 IPv6 会卡死 → 视频号播不了）
+        # ★ v3.4.10：判断加了一层「微信域名 IPv6 是否真的通」。
+        #   客户 11-16 报障（v3.4.7）：公网 IPv6 通、到腾讯的 IPv6 不通 →
+        #   旧逻辑不装补丁 → 视频号提示「暂无法观看此视频，可尝试切换网络
+        #   或检查是否配置代理」。现在把判定理由写进日志，客服一眼能看到。
         try:
             from . import netfix
             if netfix.install_prefer_ipv4():
+                _why = netfix.status().get("reason") or "IPv6 不通"
                 self.app.push_log(
-                    "info", "网络：本机 IPv6 不通，已自动改用 IPv4（避免代理卡住）")
+                    "info",
+                    f"网络：已强制走 IPv4（{_why}）—— 不这样视频号会提示"
+                    "「暂无法观看此视频，可尝试切换网络或检查是否配置代理」")
         except Exception:
             pass
         # 注入 JS 的 bridge 回传端口必须与本次启动端口一致，否则改端口后
@@ -964,6 +971,25 @@ class SniffEngine:
                     self.app._no_traffic_warned = False
                 except Exception:
                     pass
+                # ★ v3.4.10：接管时若摘掉了 PAC / WPAD，必须告诉客户
+                #   （机器上原本开着 Clash 的 PAC 模式或公司代理脚本时，
+                #     系统会无视我们写的 127.0.0.1:8899 → 代理里零流量）
+                try:
+                    _note = self.pm.pac_note() if self.pm else ""
+                    if _note:
+                        self.app.push_log(
+                            "info",
+                            f"已临时关闭 {_note}：PAC/自动发现会抢在系统代理前面，"
+                            "不关就一条微信流量都收不到（停止嗅探时自动恢复原设置）")
+                except Exception:
+                    pass
+                # 代理自检放后台线程：要真发一次请求，不能卡住界面
+                try:
+                    self.app._proxy_selftest = None
+                    threading.Thread(target=self._selftest, args=(port,),
+                                     daemon=True).start()
+                except Exception:
+                    pass
                 return True
             now = time.time()
             if now - last_note >= 10:
@@ -984,6 +1010,30 @@ class SniffEngine:
                                "（若为首次解压启动，杀毒扫描可能拖慢首次加载，请再点一次『启动嗅探』）")
         self.stop()
         return False
+
+    def _selftest(self, port: int):
+        """经本机代理真发一次请求，区分「代理坏了」与「微信没走代理」（v3.4.10）。"""
+        try:
+            from .proxy_manager import proxy_selftest
+            ok, detail = proxy_selftest(port)
+        except Exception as e:                            # noqa: BLE001
+            ok, detail = False, f"{type(e).__name__}: {e}"
+        try:
+            self.app._proxy_selftest = (ok, detail)
+        except Exception:
+            pass
+        try:
+            if ok:
+                self.app.push_log(
+                    "ok", f"🔎 代理自检通过（经 {port} 访问微信域名：{detail}）"
+                          "—— 代理本身没问题，收不到流量就是微信没走代理")
+            else:
+                self.app.push_log(
+                    "warn", f"🔎 代理自检失败（{detail}）—— 代理链路本身不通，"
+                            "先查杀毒软件/防火墙是否拦截本机端口，"
+                            "以及是否装了 Clash/VPN 抢占了系统代理")
+        except Exception:
+            pass
 
     def _port_open(self, port):
         import socket
@@ -7751,9 +7801,21 @@ class App:
 
         # 补充判定：系统代理是否真的指向我们（读注册表，失败不影响提示）
         proxy_ok, proxy_now = self._check_system_proxy()
+        # ★ v3.4.10：把代理自检结论摆出来 —— 这句话能直接决定客户该查哪里
+        st_ok = getattr(self, "_proxy_selftest", None)
+        if st_ok:
+            if st_ok[0]:
+                verdict = (f"代理自检**已通过**（{st_ok[1]}）：代理本身是好的，"
+                           "问题在微信侧没走它。")
+            else:
+                verdict = (f"代理自检**失败**（{st_ok[1]}）：先把代理链路修通 —— "
+                           "多半是杀毒/防火墙拦了本机端口，或 Clash/VPN 抢着系统代理。")
+        else:
+            verdict = "代理自检尚未完成（稍等几秒会出现在上面）。"
         lines = [
             f"⚠️ 已运行 {int(now - started)} 秒，但**没有任何流量经过代理**"
             f"（页面注入 0 次 / 流活动 无 / 捕获 0 个）。",
+            verdict,
             "这不是证书问题，而是微信的请求没走代理。按顺序检查：",
             "",
             "① ★最常见：微信是在「启动嗅探」之前就打开的",
@@ -7768,6 +7830,10 @@ class App:
             "③ 公司电脑 / Win10 企业版：系统代理可能被 IT 组策略锁定",
             "   → 请看上面「系统代理」状态；显示异常请联系 IT 放开。",
             "   → 装了 Clash/VPN 等代理软件也会抢走系统代理，先退出它们。",
+            "",
+            "④ 微信用的是「小程序 / 内置浏览器」窗口？",
+            "   视频号必须在**微信主窗口 → 发现 → 视频号**里打开；",
+            "   小程序里的短剧属于「绿泡泡」入口，不是视频号。",
         ]
         if not proxy_ok:
             lines.append("")
@@ -7790,10 +7856,28 @@ class App:
                 enable, _ = winreg.QueryValueEx(key, "ProxyEnable")
                 server, _ = winreg.QueryValueEx(key, "ProxyServer")
             finally:
+                pac = None
+                ad = 0
+                try:
+                    pac = winreg.QueryValueEx(key, "AutoConfigURL")[0]
+                except OSError:
+                    pac = None
+                try:
+                    ad = int(winreg.QueryValueEx(key, "AutoDetect")[0])
+                except OSError:
+                    ad = 0
                 winreg.CloseKey(key)
-            want = f"127.0.0.1:{config.PROXY_PORT}"
+            # ★ v3.4.10：用**实际嗅探端口**判断，别用配置默认值
+            #   （客户改过端口时，旧写法会把"正确"读成"不对"）。
+            want = f"127.0.0.1:{getattr(self, 'port', config.PROXY_PORT)}"
             cur = str(server or "")
             ok = bool(enable) and (want in cur.replace(" ", ""))
+            # ★ v3.4.10：PAC / 自动发现会盖掉 ProxyServer ——
+            #   客户日志"设了代理却零流量"最常见的就是这一格。
+            if pac:
+                return False, f"PAC 脚本 {pac}（会覆盖代理设置）"
+            if ad:
+                return False, "已开启「自动检测设置」(WPAD)，会覆盖代理设置"
             return ok, cur if enable else "(未启用)"
         except Exception:
             return True, ""

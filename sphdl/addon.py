@@ -333,6 +333,8 @@ class SphAddon:
         #   实测证据：第02集 10:12:35 → 第03集 10:12:45（仅隔 10 秒，
         #   客户未手动操作，是小程序自动跳的）。
         self.miniapp_saved_total = 0  # 累计保存集数（连播统计）
+        # ★ v3.4.10：本次会话已落盘的集（幂等键）——防止同一集重复写盘/重复入清单
+        self._mp_done = set()
         self.auto_download = auto_download
         self.allow_images = allow_images
         # 可选 fn(vd)->bool：GUI 跨会话去重（records.json 已有该视频/链接则 True）。
@@ -1174,8 +1176,21 @@ class SphAddon:
                 pass
         short = ep[:8]
         final = base / f"第{seq:02d}集_{short}.mp4"
-        if final.exists() and final.stat().st_size > 1024:
-            return                                    # 已存过
+        # ★ v3.4.10：幂等判定改成「本次会话已存过」集合 + 「文件非空」。
+        #   旧实现是 `final.exists() and size > 1024` ——
+        #   一集若真的只有几百字节（异常短片段/占位），玩家每次 seek 重放都会
+        #   重新写一遍、重新记一集、重新入一次清单（2026-11-16 实测：回调触发 2 次）。
+        #   现在：内存集合兜住本次会话的重复请求，落盘文件非空即视为已完成。
+        #   注意：不完整的文件仍在 `.part` 里，不会被误判成已完成
+        #   （改名只发生在字节区间覆盖满之后）。
+        _done = getattr(self, "_mp_done", None)
+        if _done is None:
+            _done = self._mp_done = set()
+        if ep in _done:
+            return                                    # 本次会话已存过
+        if final.exists() and final.stat().st_size > 0:
+            _done.add(ep)
+            return                                    # 上一次运行已存过
 
         part = base / f"第{seq:02d}集_{short}.mp4.part"
         cr = resp.headers.get("content-range") or ""
@@ -1226,8 +1241,32 @@ class SphAddon:
 
         got = part.stat().st_size
         if complete:
+            # ★ v3.4.10：改名失败必须留痕并退出，绝不能吞掉
             try:
                 _os.replace(part, final)
+            except Exception as e:                    # noqa: BLE001
+                logger.warn(f"小程序短剧改名失败：{final.name} → {e}")
+                return
+
+            # ★ v3.4.10：**入清单的回调紧跟在改名之后**。
+            #   旧实现把回调放在 logger.ok / 连播提示 / 计数器之后，整段外面套
+            #   一个 `except Exception: pass` —— 任何一步抛异常（日志、计数、
+            #   宿主对象缺属性）都会让「文件已经存好、清单却没有这条」静默发生，
+            #   这正是 v2.7.8 客户报的「没有捕获到清单，下载路径也是空的」。
+            #   清单可见性优先于日志和统计，所以它必须先执行。
+            _done = getattr(self, "_mp_done", None)
+            if _done is None:
+                _done = self._mp_done = set()
+            _done.add(ep)
+            cb = getattr(self, "on_miniapp", None)
+            if cb:
+                try:
+                    cb(ep, str(final), got)
+                except Exception as e:                # noqa: BLE001
+                    logger.debug(f"小程序短剧清单回调异常：{e}")
+
+            # 以下只承担日志与计数：失败也不影响已落盘文件与清单条目
+            try:
                 logger.ok(f"🎬 小程序短剧已保存：{final.name} "
                           f"（{got / 1048576:.1f} MB）→ {final.parent}")
                 # ★ v2.8.6：区分「自动跳集」与「手动换集」，给不同提示
@@ -1248,7 +1287,8 @@ class SphAddon:
                     logger.info(
                         "　　💡 小程序一集播完会自动跳下一集，保持嗅探运行即可连续抓取")
                 self._miniapp_saved = getattr(self, "_miniapp_saved", 0) + 1
-                self.miniapp_saved_total += 1
+                self.miniapp_saved_total = getattr(
+                    self, "miniapp_saved_total", 0) + 1
                 ranges.pop(ep, None)
                 # ★ 连播进度提示（每 5 集一次，避免刷日志）
                 if self.miniapp_saved_total % 5 == 0:
@@ -1256,15 +1296,8 @@ class SphAddon:
                         f"🎬 小程序短剧已连续保存 "
                         f"{self.miniapp_saved_total} 集"
                         "（小程序自动跳集时无需人工操作，挂着即可）")
-                # ★ v2.7.8：加入清单（客户期望在列表里看到，而不是只在磁盘）
-                cb = getattr(self, "on_miniapp", None)
-                if cb:
-                    try:
-                        cb(ep, str(final), got)
-                    except Exception:
-                        pass
-            except Exception:
-                pass
+            except Exception as e:                    # noqa: BLE001
+                logger.debug(f"小程序短剧统计/日志异常（不影响文件）：{e}")
         else:
             logger.debug(f"🎬 小程序短剧分片 {ep[:10]}… "
                          f"{covered / 1048576:.1f}/"

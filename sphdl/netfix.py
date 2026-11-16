@@ -34,11 +34,29 @@ import time
 _ORIG_GETADDRINFO = None
 _INSTALLED = False
 _IPV6_OK = None
+_REASON = ""
 
 # 用于探测的公共 IPv6（阿里 / 腾讯 DNS 的 IPv6 地址）
 _PROBE_V6 = ("2400:3200::1", "2402:4e00::")
 
+# ★ v3.4.10：**微信侧 IPv6** 单独探测。
+#   背景（2026-11-16 客户报障，v3.4.7）：「打开嗅探后视频号打不开，提示
+#   『暂无法观看此视频，可尝试切换网络或检查是否配置代理』」——
+#   与 2026-10-23 那次（v2.2.3）是同一句话、同一个机理（mitmproxy 连 IPv6 卡死）。
+#   但旧探测只连**公共 IPv6**（2400:3200::1），它通了就不装补丁；
+#   而运营商/校园网常见的半通状态是：公网 IPv6 能通、到腾讯的边缘 IPv6 不通。
+#   于是补丁不装 → 微信域名 AAAA 被优先使用 → 连接挂起 → 播放器报网络错误。
+#   所以必须对**真实域名**再探一次，任一不通就强制 IPv4。
+_WEIXIN_PROBE_HOSTS = (
+    "channels.weixin.qq.com",      # 视频号页面/接口
+    "mp.weixin.qq.com",           # 公众号页面/心跳
+    "finder.video.qq.com",        # 视频号视频 CDN
+)
+
 _MARKER = "netfix"
+
+# 最近一次 IPv6 探测失败的域名（写进 GUI 日志，方便客服判断）
+_LAST_V6_FAIL = ""
 
 
 def ipv6_available(timeout: float = 1.5) -> bool:
@@ -67,18 +85,96 @@ def ipv6_available(timeout: float = 1.5) -> bool:
     return False
 
 
+def weixin_ipv6_reachable(timeout: float = 0.8):
+    """微信域名逐个做 **IPv6 直连**探测。
+
+    返回：
+      True  —— 探到的微信域名 IPv6 都能连上
+      False —— 至少一个域名 IPv6 连不上（半通状态，必须强制 IPv4）
+      None  —— 这些域名压根没有 AAAA 记录（无从判断，按"可用"处理）
+
+    ★ 为什么不能只用 ipv6_available()：它连的是公共 IPv6 DNS，
+      和"到腾讯边缘的 IPv6 通不通"是两件事。客户最常见的坏法是
+      公网 IPv6 通、微信域名 IPv6 不通 —— 旧实现会因此漏装补丁。
+    """
+    global _LAST_V6_FAIL
+    orig = _ORIG_GETADDRINFO or socket.getaddrinfo
+    verdict = None
+    _LAST_V6_FAIL = ""
+    for host in _WEIXIN_PROBE_HOSTS:
+        try:
+            infos = [r for r in orig(host, 443, 0, socket.SOCK_STREAM)
+                     if r[0] == socket.AF_INET6]
+        except Exception:
+            continue                      # 解析失败：这一条不参与判断
+        if not infos:
+            continue                      # 没有 AAAA：不参与判断
+        addr = infos[0][4][0]
+        s = None
+        try:
+            s = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+            s.settimeout(timeout)
+            s.connect((addr, 443))
+            ok = True
+        except Exception:
+            ok = False
+        finally:
+            if s is not None:
+                try:
+                    s.close()
+                except Exception:
+                    pass
+        if not ok:
+            _LAST_V6_FAIL = f"{host} 的 IPv6 地址连不上"
+            return False
+        verdict = True
+    return verdict
+
+
 def install_prefer_ipv4(force: bool = False) -> bool:
     """IPv6 不通时，让 getaddrinfo 只返回 IPv4。
 
     返回 True = 已装补丁（或本来就有 IPv6，无需装）。
 
     force=True 时无条件跳过 IPv6（给用户手动兜底用）。
+
+    ★ v3.4.10：判断分两层 ——
+      ① 公共 IPv6 不通 → 装（老逻辑）
+      ② 公共 IPv6 通、但**微信域名** IPv6 不通 → 也装（新逻辑，客户 11-16 报障）
+      两层都通过才不装。原因写进 _REASON，GUI 直接打给客户看。
     """
-    global _ORIG_GETADDRINFO, _INSTALLED
+    global _ORIG_GETADDRINFO, _INSTALLED, _REASON
     if _INSTALLED:
         return True
-    if not force and ipv6_available():
-        return False
+    if force:
+        _REASON = "手动强制 IPv4"
+    else:
+        # ★ v3.4.10：探测本身抛异常时**按"IPv6 不可信"处理**（装补丁）。
+        #   理由：探测失败的方向不重要，代价不对称 ——
+        #   误装 = 少走 IPv6，功能不受影响；漏装 = 视频号整片打不开。
+        #   这里吞掉异常而不是往外抛，避免启动被一次网络抖动搞挂。
+        try:
+            generic_ok = ipv6_available()
+        except Exception as e:                        # noqa: BLE001
+            generic_ok = False
+            _REASON = f"IPv6 探测异常（{type(e).__name__}）"
+        if not generic_ok:
+            if not _REASON:
+                _REASON = "本机 IPv6 不通"
+        else:
+            try:
+                v = weixin_ipv6_reachable()
+            except Exception as e:                    # noqa: BLE001
+                v = False
+                _REASON = f"微信域名 IPv6 探测异常（{type(e).__name__}）"
+            if v is False:
+                if not _REASON:
+                    _REASON = ("公网 IPv6 通但微信域名不通（"
+                               f"{_LAST_V6_FAIL or '连接超时'}）")
+            else:
+                _REASON = ("IPv6 正常（含微信域名）" if v
+                           else "微信域名无 IPv6 记录")
+                return False
 
     _ORIG_GETADDRINFO = socket.getaddrinfo
 
@@ -101,6 +197,7 @@ def status() -> dict:
     return {
         "ipv6_ok": _IPV6_OK,
         "patched": _INSTALLED,
+        "reason": _REASON,
     }
 
 
@@ -112,3 +209,5 @@ def reset_for_tests():
     _INSTALLED = False
     _ORIG_GETADDRINFO = None
     _IPV6_OK = None
+    global _REASON
+    _REASON = ""

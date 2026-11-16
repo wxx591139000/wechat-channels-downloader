@@ -3,6 +3,7 @@ Windows 系统代理管理（自动设置/清理 mitmproxy 代理）
 改编自参考实现 ThinkerWen/wechat-downloader 的 proxy_manager.py
 """
 import platform
+import time
 from pathlib import Path
 
 
@@ -13,6 +14,11 @@ class ProxyManager:
         self.system = platform.system()
         self._was_enabled = None
         self._was_server = None   # 原 ProxyServer 值（用于精确恢复）
+        # ★ v3.4.10：PAC / WPAD 原值。系统代理优先级是
+        #   PAC > 自动发现 > ProxyServer，只写 ProxyServer 会被它们完全盖掉
+        #   （客户 11-16 报障就是"设了代理但零流量"）。
+        self._was_pac = None
+        self._was_autodetect = None
         self._touched = False     # 是否真正改过注册表
 
     def setup(self, backup_path=None) -> bool:
@@ -48,6 +54,44 @@ class ProxyManager:
                 self._was_server = server
             except OSError:
                 self._was_server = None
+
+            # ★★★ v3.4.10：必须先摘掉 PAC（AutoConfigURL）和 WPAD 自动发现。
+            #
+            #   客户报障（2026-11-16，v3.4.7）：启动嗅探后视频号报
+            #   「暂无法观看此视频，可尝试切换网络或检查是否配置代理」，
+            #   日志显示 **6 次嗅探、14 分钟、代理里零流量**。
+            #
+            #   根因：Windows 的代理优先级是
+            #       PAC(AutoConfigURL) / 自动发现(AutoDetect)  >  ProxyServer
+            #   只写 ProxyEnable + ProxyServer，若机器上残留 PAC（Clash 的
+            #   "PAC 模式"、公司笔记本的组策略脚本、旧 VPN 留下的自动配置），
+            #   系统就**完全忽略**我们写的 127.0.0.1:8899 →
+            #   应用所有请求按 PAC 去走，我们的代理一个字节都收不到。
+            #   表现得就跟"微信没走代理"一样，但其实是系统根本没采纳我们的设置。
+            #
+            #   处理：读出来 → **备份** → 临时删除（AutoDetect 置 0）→
+            #   停止嗅探时原样还回去（cleanup / restore_proxy 都做了）。
+            try:
+                pac, _ = winreg.QueryValueEx(key, "AutoConfigURL")
+                self._was_pac = pac
+            except OSError:
+                self._was_pac = None
+            if self._was_pac:
+                try:
+                    winreg.DeleteValue(key, "AutoConfigURL")
+                except OSError:
+                    pass
+            try:
+                auto, _ = winreg.QueryValueEx(key, "AutoDetect")
+                self._was_autodetect = int(auto)
+            except OSError:
+                self._was_autodetect = None
+            if self._was_autodetect:
+                try:
+                    winreg.SetValueEx(key, "AutoDetect", 0, winreg.REG_DWORD, 0)
+                except OSError:
+                    pass
+
             winreg.SetValueEx(key, "ProxyEnable", 0, winreg.REG_DWORD, 1)
             winreg.SetValueEx(key, "ProxyServer", 0, winreg.REG_SZ, f"{self.host}:{self.port}")
             self._touched = True
@@ -62,6 +106,15 @@ class ProxyManager:
         except Exception as e:
             print(f"[错误] 设置系统代理失败: {e}")
             return False
+
+    def pac_note(self) -> str:
+        """本次接管为"绕开 PAC/自动发现"做了什么（给日志用，空串=没动）。"""
+        bits = []
+        if getattr(self, "_was_pac", None):
+            bits.append(f"PAC 脚本 {self._was_pac}")
+        if getattr(self, "_was_autodetect", None):
+            bits.append("自动发现(WPAD)")
+        return "、".join(bits)
 
     def cleanup(self) -> bool:
         if self.system.lower() != "windows":
@@ -82,6 +135,21 @@ class ProxyManager:
                 winreg.SetValueEx(key, "ProxyEnable", 0, winreg.REG_DWORD, 0)
             if self._was_server is not None:
                 winreg.SetValueEx(key, "ProxyServer", 0, winreg.REG_SZ, self._was_server)
+            # ★ v3.4.10：把期间摘掉的 PAC / 自动发现还回去 ——
+            #   不还的话，用户原来靠 PAC 上网（公司网/Clash PAC 模式）
+            #   在停止嗅探后就会"能上微信但打不开网页"，比抓不到视频更严重。
+            try:
+                if getattr(self, "_was_pac", None):
+                    winreg.SetValueEx(key, "AutoConfigURL", 0, winreg.REG_SZ,
+                                      self._was_pac)
+            except OSError:
+                pass
+            try:
+                if getattr(self, "_was_autodetect", None):
+                    winreg.SetValueEx(key, "AutoDetect", 0, winreg.REG_DWORD,
+                                      int(self._was_autodetect))
+            except OSError:
+                pass
             winreg.CloseKey(key)
             try:
                 ctypes.windll.Wininet.InternetSetOptionW(0, 39, 0, 0)  # SETTINGS_CHANGED
@@ -113,7 +181,7 @@ def _broadcast_proxy_change():
 def read_proxy_state() -> dict:
     """读取当前系统代理状态（只读，不修改）。
     返回 {"enabled": 0/1, "server": "host:port" 或 None}"""
-    state = {"enabled": 0, "server": None}
+    state = {"enabled": 0, "server": None, "pac": None, "autodetect": None}
     if platform.system().lower() != "windows":
         return state
     try:
@@ -125,6 +193,16 @@ def read_proxy_state() -> dict:
             pass
         try:
             state["server"] = winreg.QueryValueEx(key, "ProxyServer")[0]
+        except OSError:
+            pass
+        # ★ v3.4.10：PAC / 自动发现也要进快照，否则崩溃后用快照恢复，
+        #   用户原来的 PAC 就永久丢了（公司网会直接打不开网页）。
+        try:
+            state["pac"] = winreg.QueryValueEx(key, "AutoConfigURL")[0]
+        except OSError:
+            pass
+        try:
+            state["autodetect"] = int(winreg.QueryValueEx(key, "AutoDetect")[0])
         except OSError:
             pass
         winreg.CloseKey(key)
@@ -173,6 +251,19 @@ def restore_proxy(backup_path) -> tuple:
             winreg.SetValueEx(key, "ProxyEnable", 0, winreg.REG_DWORD, enabled)
             if server:
                 winreg.SetValueEx(key, "ProxyServer", 0, winreg.REG_SZ, server)
+            # ★ v3.4.10：PAC / 自动发现按快照还原
+            try:
+                pac = backup.get("pac")
+                if pac:
+                    winreg.SetValueEx(key, "AutoConfigURL", 0, winreg.REG_SZ, pac)
+            except OSError:
+                pass
+            try:
+                ad = backup.get("autodetect")
+                if ad:
+                    winreg.SetValueEx(key, "AutoDetect", 0, winreg.REG_DWORD, int(ad))
+            except OSError:
+                pass
             winreg.CloseKey(key)
             _broadcast_proxy_change()
             if enabled and server:
@@ -195,6 +286,42 @@ def get_mitmproxy_certs():
     home = Path.home()
     d = home / ".mitmproxy"
     return d / "mitmproxy-ca-cert.pem", d / "mitmproxy-ca-cert.p12"
+
+
+def proxy_selftest(port: int, url: str = "https://mp.weixin.qq.com/",
+                   timeout: float = 6.0) -> tuple:
+    """经**本机代理**真实发一次 HTTPS 请求，判断代理链路通不通（v3.4.10）。
+
+    返回 (ok, 说明)。ok=True 表示"代理能转发 + 能解密微信域名"。
+
+    ★ 为什么需要它：客户日志里最常见的两句话是
+      「没有任何流量经过代理」和「视频号提示检查代理配置」——
+      光看这两句无法区分是
+        ① 代理本身坏了（端口/防火墙/杀毒拦截），还是
+        ② 代理是好的、但微信没走它（PAC/组策略/微信没重启）。
+      自检用同一个端口、同一个域名请求一次：
+        自检失败 → ①，直接告诉客户查杀毒/防火墙；
+        自检成功 → ②，直接告诉客户是微信侧没走代理。
+      客服不用再猜，客户也不用反复重启微信试探。
+
+    证书校验故意关掉：走的是自己的 mitmproxy，证书就是本工具签的。
+    """
+    try:
+        import ssl
+        import urllib.request
+
+        ctx = ssl._create_unverified_context()
+        proxy = f"http://127.0.0.1:{port}"
+        handler = urllib.request.ProxyHandler({"http": proxy, "https": proxy})
+        opener = urllib.request.build_opener(
+            handler, urllib.request.HTTPSHandler(context=ctx))
+        t0 = time.time()
+        with opener.open(url, timeout=timeout) as r:
+            code = r.status
+        ms = int((time.time() - t0) * 1000)
+        return True, f"HTTP {code} / {ms}ms"
+    except Exception as e:                                # noqa: BLE001
+        return False, f"{type(e).__name__}: {e}"
 
 
 def check_proxy_alive(port: int, timeout: float = 3.0) -> bool:

@@ -552,6 +552,31 @@ def make_share_zip(v: tuple, out_dir: Path, force: bool, edition_sfx: str = "",
     return zip_path
 
 
+def _lic_key_matches_secret() -> bool:
+    """校验 sphdl/_lic_key.py 的内容是否**当前**与 .license_secret 一致。
+
+    ★ v3.4.10（2026-11-16 踩坑）：本仓库有一批测试会临时改写
+      `sphdl/_lic_key.py`（写入自造密钥），跑完再 unlink 复原。
+      如果这时正好在发版构建，PyInstaller 分析阶段读到的就是**假密钥或被删的文件**，
+      打出来的 exe 授权功能全废（本次实测：构建日志出现
+      「授权密钥: 缺失 ❌ / 构建未注入 sphdl/_lic_key.py」）。
+      冻结自检把它拦住了（包没发出去），但报错信息指向"密钥未注入"，很容易误判。
+      这里补一条明确的一致性校验，命中时直接说清是哪个文件被别人改写了。
+    """
+    try:
+        secret = bytes.fromhex(LIC_KEY_SRC.read_text(encoding="utf-8").strip())
+        from sphdl import license as _lic
+        want = list(_lic.obfuscate(secret))
+        txt = LIC_KEY_FILE.read_text(encoding="utf-8")
+        m = re.search(r"K\s*=\s*bytes\(\[([0-9,\s]+)\]\)", txt)
+        if not m:
+            return False
+        got = [int(x) for x in m.group(1).split(",") if x.strip()]
+        return got == want
+    except Exception:
+        return False
+
+
 def inject_license_key() -> bool:
     """把 .license_secret 混淆后写入 sphdl/_lic_key.py；返回是否注入成功。"""
     if not LIC_KEY_SRC.exists():
@@ -570,6 +595,8 @@ def inject_license_key() -> bool:
         "K = bytes([" + ", ".join(str(b) for b in blob) + "])\n",
         encoding="utf-8")
     log(f"🔑 授权密钥已注入 → {LIC_KEY_FILE.relative_to(ROOT)}")
+    if not _lic_key_matches_secret():
+        sys.exit("❌ 密钥写入后校验不一致（磁盘写入异常？）—— 中止构建")
     return True
 
 
@@ -644,6 +671,13 @@ def build_one_edition(v: tuple, force: bool, locked, args,
                                dist_suffix=getattr(args, "dist_suffix", "") or "")
         verify_frozen(out_dir)
         verify_license_in_frozen(out_dir, expect=not args.no_license)
+        # ★ v3.4.10：再确认构建期间没有别的进程改写/删掉密钥文件
+        #   （实测：并行跑测试会 unlink sphdl/_lic_key.py，PyInstaller 打包时
+        #    正好读不到 → exe 里没有密钥。若不提前说清，报错只会指向"未注入"）
+        if not args.no_license and not _lic_key_matches_secret():
+            sys.exit("❌ 构建期间 sphdl/_lic_key.py 被其他进程改写或删除"
+                     "（常见原因：同时跑了会临时改密钥的测试）。\n"
+                     "   请单独重跑构建，不要与测试并行。")
         stage_usage_instructions(out_dir, v)
         stage_ca_sop(out_dir)             # ★ v2.2.19 SOP PDF 随包
         stage_user_scripts(out_dir)

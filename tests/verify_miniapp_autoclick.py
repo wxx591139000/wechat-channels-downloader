@@ -145,7 +145,24 @@ print("=" * 74)
 print("T5 零新依赖")
 print("=" * 74)
 src = (ROOT / "sphdl" / "miniapp_click.py").read_text(encoding="utf-8")
-check("T5a ★不 import numpy", "import numpy" not in src)
+# ★ 2026-11-16 修：原断言是「文件里不许出现 numpy」，但 WGC 截图路径
+#   必须把 WinRT 的 frame_buffer 转成 PIL.Image，绕不开 numpy。
+#   真正的约束是「**模块顶层**不引入重依赖、numpy 只在 WGC 分支惰性导入」，
+#   这样没有 windows-capture 的环境（含交付包）不受影响。
+import ast as _ast
+_top = _ast.parse(src)
+_top_imports = set()
+for _n in _top.body:
+    if isinstance(_n, _ast.Import):
+        _top_imports.update(a.name.split(".")[0] for a in _n.names)
+    elif isinstance(_n, _ast.ImportFrom) and _n.module:
+        _top_imports.add(_n.module.split(".")[0])
+check("T5a ★模块顶层不 import numpy（只在 WGC 分支惰性导入）",
+      "numpy" not in _top_imports, str(sorted(_top_imports)))
+_i = src.find("def grab_wgc")
+_j = src.find("\ndef ", _i + 10)
+check("T5a2 numpy 只出现在 grab_wgc 函数体内",
+      "import numpy" in src[_i:_j if _j > 0 else len(src)])
 check("T5b ★不 import cv2/opencv", "import cv2" not in src)
 check("T5c ★不 import paddleocr", "paddleocr" not in src)
 check("T5b2 只用 PIL + pywin32",
@@ -172,7 +189,9 @@ print("T6 坐标换算")
 print("=" * 74)
 check("T6 有 client_to_screen 函数", hasattr(MC, "client_to_screen"))
 check("T6b 有 click_at 函数", hasattr(MC, "click_at"))
-check("T6c 有 grab_window 函数", hasattr(MC, "grab_window"))
+# ★ 2026-11-16 修：函数已改名 grab_window → grab_wgc（WGC 唯一可用方案，
+#   见模块注释里的三种截图方案实测对比）
+check("T6c 有 grab_wgc 函数（WGC 截图）", hasattr(MC, "grab_wgc"))
 
 print()
 ok_n = sum(1 for _, p, _ in R if p)
