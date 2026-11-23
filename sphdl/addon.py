@@ -434,6 +434,12 @@ class SphAddon:
         self._batch_page = None       # 当前选中的视频号页面 id（最近获得焦点者）
         self.injected = False      # JS 是否已注入
         self.bridge_hooked_pages = 0  # ④ 已注入的 HTML 页面数
+        # ★ v3.4.12：视频号页面 HTML 到底有没有"重新走网络"
+        #   注入的前提是这条 HTML 响应有 body；webview 走缓存时服务器回 304
+        #   （无 body）→ 注入没机会，但视频流照样走代理，表现为
+        #   「有流量有播放、页面注入 0 次、捕获 0 个」。
+        self.stat_bridge_html = 0      # 收到 text/html 的视频号页面数
+        self.stat_bridge_refresh = 0   # 剥掉条件请求头、强制服务器回 200 的次数
         # ---- 钩子存活跟踪（防"捕获静默停摆"：页面重载/回收后钩子丢失，
         #      以前无任何日志，用户只能靠重启引擎碰运气恢复）----
         self.last_bridge_ts = 0.0  # 最近一次收到任何 bridge POST（含心跳）
@@ -753,6 +759,34 @@ class SphAddon:
             if "micromessenger" in ua.lower():
                 shared.set_wechat_ua(ua)
         logger.debug(f"📡 → {req.method} {req.host}{mask_url(req.path)}")
+
+        # ★ v3.4.12（用户 2026-11-23 报「3.4.11 抓不到」）：
+        #   视频号窗口的 webview 会用 If-None-Match / If-Modified-Since 发**条件请求**，
+        #   服务器回 304 —— 304 **没有 body**，我们就没有可改写的 HTML，
+        #   钩子挂不上 → 页面里没有捕获通道；但视频流照样走代理
+        #   （日志里 finder.video.qq.com 有流量），于是表现为
+        #   「有流量 / 有播放 / 页面注入 0 次 / 捕获 0 个」，客户按提示重启微信也没用
+        #   （缓存在，重开还是 304）。
+        #   实测（tests/_probe_inject_v11.py）：同一路径不带条件头请求 → 200 + 注入成功，
+        #   所以这里剥掉条件头，强制服务器回 200 全量页面 —— 钩子必然有地方落。
+        if req.method == "GET":
+            try:
+                _bh = (req.pretty_host or "").lower()
+                if any(_bh == b or _bh.endswith("." + b)
+                       for b in config.BRIDGE_HOOK_HOSTS):
+                    _stripped = False
+                    for _hn in ("If-None-Match", "If-Modified-Since", "If-Range"):
+                        if _hn in req.headers:
+                            del req.headers[_hn]
+                            _stripped = True
+                    if _stripped:
+                        self.stat_bridge_refresh += 1
+                        logger.info(
+                            "🧩 视频号页面命中本地缓存（条件请求）→ 已改为强制重新"
+                            f"加载：{req.path[:60]}")
+            except Exception:                        # noqa: BLE001
+                pass
+
         is_js_callback = req.host.endswith(config.CALLBACK_HOST) and config.CALLBACK_PATH in req.path
         is_bridge = config.BRIDGE_CALLBACK_PATH in req.path
         is_batch = config.BATCH_CALLBACK_PATH in req.path
@@ -1090,6 +1124,10 @@ class SphAddon:
         self.stat_wx_other_hits = 0
         self.stat_tls_fail = 0
         self.stat_last_hit_ts = 0.0
+        # ★ v3.4.12：页面 HTML 到达情况每轮清零 —— 否则上一轮"收到过 HTML"
+        #   会让本轮"页面根本没重新加载"被误判成"注入代码坏了"
+        self.stat_bridge_html = 0
+        self.stat_bridge_refresh = 0
         # ★ v3.4.11：连接级统计同样每轮清零（否则上一轮的"隧道 N 个"
         #   会让本轮"微信没连代理"被误判成"链路卡"，诊断又回到猜）
         self.conn_count = 0
@@ -1134,6 +1172,9 @@ class SphAddon:
             "slowest_ms": self.stat_slowest_ms,
             "slowest_host": self.stat_slowest_host,
             "injected": self.bridge_hooked_pages,
+            # ★ v3.4.12：注入前提是否具备（HTML 到达数 / 强制刷新次数）
+            "bridge_html": self.stat_bridge_html,
+            "bridge_refresh": self.stat_bridge_refresh,
             "tls_fail": self.stat_tls_fail,
             "captured": self.stat_captured,
             "comments": self.stat_comment_payloads,
@@ -1435,6 +1476,39 @@ class SphAddon:
         if resp is None:
             return
         host = (flow.request.pretty_host or "").lower()
+
+        # ★ v3.4.12：视频号页面是注入钩子的唯一入口，**绝不能走流式**
+        #   （流式时 response() 里 `if streaming: return` 会跳过注入，
+        #    页面于是完全没有钩子 —— 和"没打开页面"的表现一模一样）。
+        #   首页实测 11KB，但保险起见：只要是 text/html 就改回全缓冲，
+        #   超过 2MB 才放弃（避免病态页面吃内存）。
+        if any(host.endswith(b) for b in config.BRIDGE_HOOK_HOSTS):
+            _ct = (resp.headers.get("content-type") or "").lower()
+            if "text/html" in _ct and getattr(resp, "stream", False):
+                try:
+                    _cl = int(resp.headers.get("content-length") or 0)
+                except (TypeError, ValueError):
+                    _cl = 0
+                if _cl <= 2 * 1024 * 1024:
+                    resp.stream = False
+                    logger.debug(f"视频号页面改回缓冲以便注入：{_cl}B")
+            if "text/html" in _ct:
+                # ★ v3.4.12 第二道闸：让 webview **不要**缓存这页 HTML。
+                #   只剥请求头只能救"已经存了旧缓存"的第一次；不删缓存头的话
+                #   下一次打开又是 304，问题会周期性复发（客户重开微信就好、
+                #   过两天又坏，正是这种间歇性表现）。
+                #   HTML 主文档才 11KB，每次全量拉取代价可忽略；
+                #   子资源（JS/CSS）不动，不影响页面性能。
+                try:
+                    resp.headers["Cache-Control"] = (
+                        "no-store, no-cache, must-revalidate, max-age=0")
+                    resp.headers["Pragma"] = "no-cache"
+                    for _hn in ("ETag", "Last-Modified", "Expires", "Age"):
+                        if _hn in resp.headers:
+                            del resp.headers[_hn]
+                except Exception:                    # noqa: BLE001
+                    pass
+
         if not host.endswith("wxamedia.com"):
             return
         # 超大文件不硬扛（万一挂了长视频，全缓冲会把内存吃掉）
@@ -1464,6 +1538,20 @@ class SphAddon:
             f"{'流式' if streaming else str(len(resp.content or b'')) + 'B'} | "
             f"{(resp.headers.get('content-type') or '')[:40]}"
         )
+        # ★ v3.4.12：视频号页面 HTML 的到达情况必须留痕 —— 它是注入的前提。
+        #   304 = webview 命中本地缓存（无 body）→ 注入没机会；
+        #   若客户日志里这条一直是 304/0 次，就是"页面没重新走网络"，
+        #   而不是"钩子代码坏了"。以前这种情况日志里一片空白，只能靠猜。
+        _host0 = (flow.request.host or "")
+        _ctype0 = (resp.headers.get("content-type") or "").lower()
+        if ("text/html" in _ctype0
+                and any(_host0.endswith(b) for b in config.BRIDGE_HOOK_HOSTS)):
+            self.stat_bridge_html += 1
+            if resp.status_code != 200:
+                logger.warn(
+                    f"⚠ 视频号页面返回 {resp.status_code}（无页面内容可注入）"
+                    "—— 这条来自本地缓存。请「完全关闭视频号窗口」再重新打开，"
+                    "只重启微信可能仍命中缓存")
         if resp.status_code not in (200, 206):
             return
         host = flow.request.host

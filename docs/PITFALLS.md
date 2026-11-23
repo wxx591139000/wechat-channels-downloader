@@ -3052,3 +3052,99 @@ slowest_ms=264  slow_flows=0  upstream_err=0
   凡是"零 X" 的告警，先问一句：**这个 X 是从哪个入口数的？失败的那些数进去没有？**
 - **报告结论前先看这个结论会不会让客户白干活**。让客户"完全退出微信重开"
   成本很低但对这位客户是白费；一句错结论 + 三次无效操作，比不报错更伤信任。
+
+## P78 ★★★★★ 注入 0 次不是「钩子代码坏了」，是 304 没 body —— 缓存页面让版本看起来在退化（v3.4.12）
+
+**现象（2026-11-23，用户本机）**
+
+同一台机器：v3.4.10 能抓（11-16 日志有 `🌉 bridge 钩子已注入 #1: channels.weixin.qq.com/web/pages/home?context_id=...` + 10 条捕获）；换 v3.4.11 后「抓不到」，日志特征：
+
+```
+代理自检通过（HTTP 200 / 556ms）
+💓 嗅探运行中 | 钩子数据 无 (心跳×0 / 数据×0) | 流活动 4s前 | 连接×35/隧道×35 | 页面注入 0 次 | 捕获 0 个
+⚠ 诊断：视频号页面活动 3 次但没有抓到视频（kind=nohook）｜命中：finder.video.qq.com(24)、res.wx.qq.com(4)、channels.weixin.qq.com(3)
+```
+
+有播放、有隧道 70 个、finder.video.qq.com 有 24 次流量，唯独「页面注入 0 次」。第一反应是「v3.4.11 改 addon 把注入搞坏了」——**这个推断是错的**，而且差点让我们回滚一个没病的版本。
+
+**排除法（先证明代码没坏）**
+
+`tests/_probe_inject_v11.py` 起真实 mitmproxy + 真 `SphAddon`，经代理直接请求
+`https://channels.weixin.qq.com/web/pages/home`：返回 **200 / 10982B**，日志立刻出现
+`🌉 bridge 钩子已注入 #1`，页面字节里 `__sphdl_hooked` 为 True。
+→ 注入链路完好，问题在「那条 HTML 根本没到达 200」。
+
+**真因**
+
+视频号窗口是 webview，第二次打开同一页面时发的是**条件请求**：
+
+```
+GET /web/pages/home
+If-None-Match: W/"10bc-1a2068e68f0"
+```
+
+服务器回 **304 Not Modified**（`Content-Length: 0`，无 body）。而注入点写的是
+
+```python
+if resp.status_code not in (200, 206):   # 304 在这里就被 return 掉了
+    return
+```
+
+**没有 body 就没有可改写的 HTML**，钩子无处可挂。但视频流（`finder.video.qq.com` 的 206）
+照样走代理 → 于是「有流量、有播放、注入 0、捕获 0」，与「页面压根没打开」表现完全一致。
+
+真机对照（`tests/verify_v3412_bridge_cache.py` 的 B 段，两次请求同一个 URL）：
+
+| 路径 | 请求头 | 结果 |
+|---|---|---|
+| 直连 | `If-None-Match: W/"10bc-1a2068e68f0"` | **304**（复现客户现场） |
+| 经本工具代理 | 同一 ETag | **200 + 10982B + `__sphdl_hooked` ✓** |
+
+**为什么 v3.4.10 能抓、v3.4.11 不能**：抓成功那次的 path 带 `?context_id=...`，
+是当日首次加载（缓存未命中）→ 200。缓存落在磁盘后，重开微信还是 304，
+**与版本无关**。这类"换版本就好了/又坏了"的报障，先问「那条 HTML 是 200 还是 304」，
+不要先怀疑自己上周改的代码。
+
+**修法（两道闸，缺一不可）**
+
+1. **剥条件请求头**（`request()`）：对 `BRIDGE_HOOK_HOSTS` 的 GET 删掉
+   `If-None-Match` / `If-Modified-Since` / `If-Range` → 服务器只能回 200 全量。
+   这道闸救的是**机器上已经存了旧缓存**的第一次。
+2. **响应侧禁止缓存**（`responseheaders()`）：HTML 加
+   `Cache-Control: no-store, no-cache, must-revalidate, max-age=0` + `Pragma: no-cache`，
+   并删 `ETag` / `Last-Modified` / `Expires` / `Age`。
+   只做第 1 道闸的话，下一次打开又生成新 ETag、又 304，问题**周期性复发**
+   （客户"重开就好、过两天又坏"正是此）。
+   HTML 主文档仅 11KB，每次全量拉取代价可忽略；子资源不动。
+3. 顺带：`responseheaders()` 里把视频号页面从流式改回全缓冲（≤2MB）——
+   流式时 `response()` 会 `if streaming: return`，注入同样被跳过。
+
+**诊断也要能自己说话（这次日志里一片空白）**
+
+- 新增 `stat_bridge_html`（收到几个 HTML 页面）/ `stat_bridge_refresh`（剥了几次条件头），
+  每轮 `reset_sniff_stats()` 清零，`sniff_diagnostics()` 暴露。
+- 非 200 的 HTML 直接 `logger.warn`：「视频号页面返回 304（无页面内容可注入）」。
+- 看门狗新增第四类 `kind=nocache`：`page>0 且 injected==0 且 bridge_html==0`
+  → 页面来自缓存。弹窗文案/操作单独写（**关窗口重开**，不是「退出微信」——
+  缓存在磁盘上，退微信重开还是老页面；且这一类干脆不显示「帮我退出微信」按钮，
+  免得客户白折腾）。
+
+**顺带修掉的一个谎报**
+
+`_hook_watchdog()` 里 `bridge_age` 在"从未收到钩子"时是 `1e9`，于是**一有流就报
+「90 秒以上没有收到钩子」**（用户日志 21:38:10 启动、21:38:27 就报，其实只过了 17 秒）。
+现改为「流持续 90 秒仍无钩子才报」，并加 `_play_started` 记首个流时刻。
+**凡是文案里写了具体秒数/次数，就必须让计时基准配得上这个数字**，否则客户按错误提示
+去重启，问题没解决还多一层不信任。
+
+**判据（下次 30 秒定位）**
+
+| 日志特征 | 结论 | 处置 |
+|---|---|---|
+| `bridge_html=0`、`page>0` | HTML 没走网络（缓存/没打开窗口） | 关窗口重开；v3.4.12 起会自动剥条件头 |
+| `bridge_html>0` 且出现「返回 304」 | 条件请求命中缓存 | 同上（新版已强制 200） |
+| `bridge_html>0`、200、`injected=0` | 真的是注入代码问题 | 查 `_inject_bridge_hook` / `bridge_js` |
+| `page=0`、`other>0` | 视频号窗口没开 | 打开 PC 端「视频号」独立窗口 |
+| `隧道=0` | 微信没走代理 | 查代理/PAC/VPN（P76） |
+
+测试：`tests/verify_v3412_bridge_cache.py`（19 项，含真机 304 vs 200 对照）。

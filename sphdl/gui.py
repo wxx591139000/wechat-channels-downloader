@@ -5216,6 +5216,17 @@ class App:
                     self._wd_popup_shown = True
                     self._wd_last_warn = time.time()
                     self._warn_capture_failed("nopage", other, st)
+                # ★ v3.4.12（用户 2026-11-23：3.4.11 抓不到，v3.4.10 同一台机器能抓）：
+                #   视频号**页面有请求**（page>0）但一次 HTML 都没收到 → 页面是
+                #   从 webview 本地缓存加载的（有时连条件请求都不发），我们没有
+                #   可改写的 HTML，钩子挂不上。表现与"页面开太早"一模一样，
+                #   但处置完全不同：不用重启微信（缓存在），要关窗口重开。
+                elif (page >= 1 and peek == 0
+                        and st.get("bridge_html", 0) == 0
+                        and age >= 0 and age < 300):
+                    self._wd_popup_shown = True
+                    self._wd_last_warn = time.time()
+                    self._warn_capture_failed("nocache", page, st)
                 elif hits >= 3 and age >= 0 and age < 120:
                     self._wd_popup_shown = True
                     self._wd_last_warn = time.time()
@@ -5250,6 +5261,10 @@ class App:
         elif kind == "nopage":
             _log = (f"⚠ 诊断：只看到微信的其它流量 {n} 次，"
                     f"**没有视频号页面请求**（kind=nopage）｜命中：{_hosts_txt}")
+        elif kind == "nocache":
+            _log = (f"⚠ 诊断：视频号页面有请求 {n} 次，但**一次页面 HTML 都没收到**"
+                    f"（kind=nocache）—— 页面来自本地缓存，钩子无处可挂｜"
+                    f"命中：{_hosts_txt}")
         else:
             _log = (f"⚠ 诊断：视频号页面活动 {n} 次但没有抓到视频"
                     f"（kind={kind}）｜命中：{_hosts_txt}")
@@ -5277,6 +5292,7 @@ class App:
         _bar_txt = {
             "tls": "  证书没生效：微信流量解不开",
             "nopage": "  没看到视频号页面：可能没打开 PC 端「视频号」",
+            "nocache": "  视频号页面走了本地缓存：钩子挂不上",
             "nohook": "  视频号页面在活动，但钩子没挂上",
         }.get(kind, "  检测到视频号在活动，但没抓到视频")
         tk.Label(bar, text=_bar_txt,
@@ -5300,6 +5316,13 @@ class App:
                    "  · **在电脑版微信里点左侧「视频号」，必须弹出单独的窗口**\n"
                    "  · 手机上看视频号抓不到（流量不经过电脑）\n"
                    "  · 公众号文章里的视频不等于视频号视频（那是另一个功能）\n\n")
+        elif kind == "nocache":
+            head = "⚠ 视频号页面来自本地缓存，钩子挂不上"
+            why = ("视频号页面确实在活动，但它没有重新从网络加载 —— 微信用的是"
+                   "本地缓存的旧页面，我们改不到那份页面，钩子自然挂不上：\n"
+                   "  · 页面在【启动嗅探】之前就打开过（缓存已在）\n"
+                   "  · 同一窗口里反复刷新，缓存一直命中\n"
+                   "  · 只重启微信不够：缓存在磁盘上，重开还是老页面\n\n")
         else:
             head = "⚠ 视频号页面在活动，但抓不到视频"
             why = ("页面已经打开了，但本工具的钩子没挂上，通常是：\n"
@@ -5330,6 +5353,16 @@ class App:
                      "  4. 只想下公众号文章里的视频：请用「📄 公众号视频」那个入口\n\n"
                      "说明：以上都做了还抓不到，请把「本次命中的微信域名」"
                      "连同日志一起发给客服。")
+        elif kind == "nocache":
+            _todo = ("按顺序做，第 1 步基本就能解决：\n"
+                     "  1. 把视频号窗口**整个关掉**（右上角 ×，不是最小化），\n"
+                     "     再点微信左侧「视频号」重新打开，然后播放视频\n"
+                     "  2. 还不行：点【■ 停止嗅探】→【▶ 启动嗅探】，\n"
+                     "     再重新打开视频号窗口（新版会强制页面重新加载）\n"
+                     "  3. 仍不行：完全退出微信（托盘右键 → 退出）后重新登录\n\n"
+                     "说明：新版会自己把缓存页面改成重新加载，日志里会出现\n"
+                     "「🧩 视频号页面命中本地缓存 → 已改为强制重新加载」，\n"
+                     "看到这行说明已生效，回到视频号正常播放即可。")
         else:
             _todo = ("按顺序做一遍（1、2 步解决 90% 的情况）：\n"
                      "  1. 完全退出微信（托盘右键 → 退出），重新扫码登录\n"
@@ -5369,13 +5402,16 @@ class App:
 
         # ★ v3.4.9：kind=nopage 是"视频号窗口压根没开"，重启微信基本没用，
         #   按钮文案别把人往错路上带。
-        tk.Button(btns,
-                  text="重启微信（可选）" if kind == "nopage" else "帮我退出微信",
-                  command=_kill_wechat,
-                  bg="#cf222e", fg="#ffffff", relief="flat",
-                  font=("Microsoft YaHei UI", 12, "bold"),
-                  activebackground="#b01a26", activeforeground="#ffffff",
-                  cursor="hand2", padx=16, pady=8).pack(side="left")
+        # ★ v3.4.12：even 更没必要退微信 —— nocache 的页面缓存在磁盘上，
+        #   退微信重开还是同一份缓存。这类只留「我知道了」，避免客户白折腾。
+        if kind != "nocache":
+            tk.Button(btns,
+                      text="重启微信（可选）" if kind == "nopage" else "帮我退出微信",
+                      command=_kill_wechat,
+                      bg="#cf222e", fg="#ffffff", relief="flat",
+                      font=("Microsoft YaHei UI", 12, "bold"),
+                      activebackground="#b01a26", activeforeground="#ffffff",
+                      cursor="hand2", padx=16, pady=8).pack(side="left")
         tk.Button(btns, text="我知道了", command=win.destroy,
                   bg="#f0f2f4", fg="#1f2328", relief="flat",
                   font=("Microsoft YaHei UI", 11),
@@ -8367,17 +8403,29 @@ class App:
         bridge_age = now - a.last_bridge_ts if a.last_bridge_ts else 1e9
         stream_age = now - a.last_stream_ts if a.last_stream_ts else 1e9
         streaming = stream_age < 90  # 90s 内有视频流 = 用户正在播放
-        if streaming and bridge_age > 90 and not self._hook_warned:
+        # ★ v3.4.12：原来只要「有流 + 从没收到钩子」就立刻报「90 秒以上没钩子」，
+        #   而 bridge_age 在从未收到时是 1e9 → **启动后刚有流就报**（用户 11-23 日志
+        #   21:38:10 启动、21:38:27 就报「90 秒以上」，其实只过了 17 秒）。
+        #   客户被这句不存在的「90 秒」催着重启，白折腾。现改为：流持续 90 秒
+        #   仍无钩子才报，文案和时间才一致。
+        if streaming:
+            if not getattr(self, "_play_started", 0.0):
+                self._play_started = now
+        else:
+            self._play_started = 0.0
+        _played_for = (now - self._play_started) if self._play_started else 0.0
+        if (streaming and bridge_age > 90 and _played_for > 90
+                and not self._hook_warned):
             self._hook_warned = True
             self.push_log(
                 "warn",
-                "⚠️ 视频在播放，但 90 秒以上没有收到视频号页面的钩子数据"
-                "——页面里没有捕获钩子（可能是在启动嗅探前就打开的，"
+                "⚠️ 视频在播放，但连续 90 秒没有收到视频号页面的钩子数据"
+                "——页面里没有捕获钩子（多半是页面从本地缓存加载的，"
                 "或钩子被页面刷新/回收）。\n"
-                "处理：「完全关闭视频号页面」（或退出微信视频号后重进），"
+                "处理：「完全关闭视频号窗口」再重新打开（右上角 ×，不是最小化），"
                 "让页面重新走网络加载、代理自动注入钩子；\n"
-                "也可重启嗅探引擎后重进页面。仅刷新可能仍走缓存，"
-                "务必先关闭再打开。")
+                "新版会自动把缓存页面改成重新加载，日志里会看到"
+                "「🧩 视频号页面命中本地缓存 → 已改为强制重新加载」。")
         if not streaming or bridge_age < 90:
             self._hook_warned = False
         # ★ v2.0.19「零流量」主动诊断：启动嗅探 60s 后仍无任何流量经过代理。
