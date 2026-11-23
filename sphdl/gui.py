@@ -2774,7 +2774,7 @@ class App:
         _ed_sfx = ""
         if self.cfg.locked_max_records is not None:
             _ed_sfx = "·" + config.label_of(self.cfg.locked_max_records)
-        self.root.title(f"多平台视频下载器  sphdl v{__version__}{_ed_sfx}")
+        self.root.title(f"{config.APP_NAME}  sphdl v{__version__}{_ed_sfx}")
         # ★ v3.1.3：窗口高度随屏幕自适应（下限 780 保持原样）。
         #   客户日常主要在「视频列表」里看清单，1080p 屏上多给 100px
         #   ≈ 多显示 4 行；小屏（如 768/840）仍按 780 开，不会顶到屏幕外。

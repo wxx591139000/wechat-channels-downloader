@@ -60,7 +60,20 @@ SPEC = ROOT / "多平台视频下载器.spec"
 CHANGELOG = ROOT / "CHANGELOG.md"
 DIST = ROOT / "dist"
 WORK = ROOT / "build_tmp_release"
-APP_DIR_NAME = "多平台视频下载器"
+def _app_name() -> str:
+    """产品名从 sphdl/config.py 取（单一事实源），失败才退回字面量。"""
+    try:
+        import re as _re
+        _src = (ROOT / "sphdl" / "config.py").read_text(encoding="utf-8")
+        m = _re.search(r'^APP_NAME\s*=\s*"([^"]+)"', _src, _re.M)
+        if m:
+            return m.group(1)
+    except Exception:
+        pass
+    return "多平台视频下载器"
+
+
+APP_DIR_NAME = _app_name()
 ZIP_PREFIX = f"{APP_DIR_NAME}-v"
 ZIP_SUFFIX = "-win64-portable.zip"
 

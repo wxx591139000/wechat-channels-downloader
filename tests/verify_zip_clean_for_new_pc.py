@@ -45,10 +45,13 @@ def check(name, cond, detail=""):
           + (f"  {detail}" if detail else ""))
 
 
-zips = sorted((ROOT / "dist").glob("*.zip"))
-if not zips:
-    sys.exit("❌ dist 下没有 zip")
-ZIP = zips[-1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _zips import latest_zip                                  # noqa: E402
+from sphdl.config import APP_NAME                             # noqa: E402
+
+ZIP = latest_zip(ROOT)
+if ZIP is None:
+    sys.exit("❌ dist 下没有带版本号的 zip")
 print(f"被测包: {ZIP.name}\n")
 
 print("=" * 76)
@@ -117,7 +120,7 @@ ver_dir = sandbox / "dist" / "v9.9.9"
 ver_dir.mkdir(parents=True)
 with zipfile.ZipFile(ZIP) as z:
     z.extractall(ver_dir)
-app_dir = ver_dir / "多平台视频下载器"
+app_dir = ver_dir / APP_NAME
 files = sorted(p.name for p in app_dir.iterdir())
 print(f"  解压目录: {app_dir}")
 print(f"  顶层文件: {files}")
@@ -206,7 +209,7 @@ print()
 print("=" * 76)
 print("X6 相邻目录有旧 config 时：授权清空，设置继承")
 print("=" * 76)
-neighbor = sandbox / "dist" / "v9.9.8" / "多平台视频下载器"
+neighbor = sandbox / "dist" / "v9.9.8" / APP_NAME
 neighbor.mkdir(parents=True)
 (neighbor / "config.json").write_text(json.dumps({
     "license_codes": {"1": "SPHDL-FAKE-CODE-FOR-TEST"},

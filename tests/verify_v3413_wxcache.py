@@ -113,8 +113,16 @@ src = (ROOT / "sphdl" / "gui.py").read_text(encoding="utf-8")
 check("F3 窗口标题已更名",
       "多平台视频下载器  sphdl v" in src or '多平台视频下载器' in src)
 rel = (ROOT / "release.py").read_text(encoding="utf-8")
-check("F4 release 的 APP_DIR_NAME 已更名",
-      'APP_DIR_NAME = "多平台视频下载器"' in rel)
+# ★ 不再断言源码里那行字面量 —— 产品名已收敛到 config.APP_NAME，
+#   release.py 改成从 config 读取（见 verify_v3413_appname.py N2a-N2c）。
+#   这里只验「实际取值」对不对，写法怎么变都不影响本断言。
+try:
+    sys.path.insert(0, str(ROOT))
+    import release as _rel
+    _appname = _rel.APP_DIR_NAME
+except Exception as _e:                                       # noqa: BLE001
+    _appname = f"<import failed: {_e}>"
+check("F4 release 的 APP_DIR_NAME 已更名", _appname == "多平台视频下载器", _appname)
 check("F5 release 的 SPEC 指向新文件", '多平台视频下载器.spec' in rel)
 doc = (ROOT / "usage_instructions_v20.txt").read_text(encoding="utf-8")
 check("F6 使用说明标题已更名",

@@ -15,6 +15,14 @@ def _app_home() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+# 产品名（单一事实源）。
+# ★ 为什么要单独抽出来：这个名字原本散落在窗口标题、release.py、.spec、
+#   使用说明、以及**测试里手写的目录名**中。2026-11-23 改名（微信视频号下载器
+#   → 多平台视频下载器）时，测试里那两处硬编码没跟着改，于是测试继续对着
+#   一个不存在的旧目录跑、报 FileNotFoundError —— 名字一改就有一批东西悄悄失联。
+#   以后只改这里；release.py / spec / 测试都从这里取，并用守卫测试锁住一致性。
+APP_NAME = "多平台视频下载器"
+
 # 项目根目录（sphdl/ 的上一级；冻结时为 exe 目录）
 BASE_DIR = _app_home()
 

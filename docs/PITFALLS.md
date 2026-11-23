@@ -3148,3 +3148,156 @@ if resp.status_code not in (200, 206):   # 304 在这里就被 return 掉了
 | `隧道=0` | 微信没走代理 | 查代理/PAC/VPN（P76） |
 
 测试：`tests/verify_v3412_bridge_cache.py`（19 项，含真机 304 vs 200 对照）。
+## P79 ★★★★ 改个产品名，测试静默测起了上一版的包 —— 名字是配置，不是文案（v3.4.13）
+
+**现象（2026-11-23，改名当天）**
+
+把产品从「微信视频号下载器」改成「多平台视频下载器」，改完源码、spec、release.py，构建 v3.4.13 成功。跑回归时：
+
+```
+tests/verify_zip_clean_for_new_pc.py
+FileNotFoundError: ...\dist\v9.9.9\多平台视频下载器
+```
+
+一开始以为是测试写死了路径。查下去发现**比那严重**：四个测试都用
+
+```python
+zips = sorted((ROOT / "dist").glob("*.zip"))
+zp = zips[-1]        # 「最后一个就是最新的」
+```
+
+这个假设靠**文件名的字典序**。中文按码位比较：`多`(U+591A) < `微`(U+5FAE)，所以改名前后的文件名排序是
+
+```
+多平台视频下载器-v3.4.13-...zip     ← 新的排前面
+微信视频号下载器-v3.4.12-...zip     ← 旧的排后面 = zips[-1]
+```
+
+`zips[-1]` 拿到的是**上一版的旧包**。也就是说：
+
+- `verify_zip_has_no_license`、`verify_auth_inherit_rule` 全程在检查 v3.4.12 的包，报「全绿」；
+- 新包 v3.4.13 **一次都没被检查过**；
+- 唯一露馅的是 `verify_zip_clean_for_new_pc`——因为它解压后要 `iterdir()` 那个目录，
+
+  而新旧包的**顶层目录名不同**（旧包 `微信视频号下载器/`），于是崩了。
+
+  **如果新旧包内部目录名恰好一样，它会一声不响地继续通过。**
+
+这就是最危险的一类：不是报错，是**检查对象悄悄换了**。
+
+**根因不止一处**
+
+1. 取「最新包」用文件名排序，而不是版本号。
+2. 产品名被**手写复制**在 8 个地方：窗口标题、`release.py`、`.spec`×2、使用说明标题、
+   三个测试里的目录字面量、README。改一处漏一处。
+3. 测试断言的是「源码里有这行字面量」（`'APP_DIR_NAME = "多平台视频下载器"' in src`），
+   一旦实现改成从配置读，断言就假红；反过来，字面量对了而实际取值错了，它也发现不了。
+
+**修法（一次性根治，不留「下次记得改」）**
+
+- 新增 `sphdl/config.py: APP_NAME` 作为**单一事实源**；`gui.py` 标题、`release.py`
+  的 `APP_DIR_NAME` 都从它取（`release.py` 用正则读 config.py，避免构建期导入重依赖）。
+- 新增 `tests/_zips.py`：`latest_zip(root)` 用 `v(\d+)\.(\d+)\.(\d+)` **解析版本号**排序，
+  且只认带版本号的文件名（顺带排除 `_aborted_*` 半成品目录里的包）。
+  四个测试全部改用它，删掉 `sorted(glob)[-1]` 这种写法。
+- 新增 `tests/verify_v3413_appname.py`（13 项）：断言 `config.APP_NAME` == `release.APP_DIR_NAME`
+  == `.spec` 文件名 == `.spec` 里 `name=` == 窗口标题来源 == 使用说明标题，
+  并且**打开最新 zip 实测**顶层目录名、exe 名、无旧名残留。
+  以后谁再手写一个中文名，这条会直接红。
+
+**判据（下次改名照着做）**
+
+| 检查对象 | 怎么验 |
+|---|---|
+| 名字一致性 | `python tests/verify_v3413_appname.py`，13 项必须全绿 |
+| 最新包是不是真被检查了 | 测试输出里必须打印 `被测包: <产品名>-v<当前版本>-...zip`，**版本号对不上就是拿错包** |
+| 断言语义 | 断言**实际取值**（import 后比较），不要断言源码里有某行字面量 |
+
+★ 通用教训：凡是「按排序取最后一个/第一个」来选产物的代码，只要**命名规则可能变**，
+就必须改成按**语义字段**（版本号、时间戳、mtime）取，并且在测试里把「选中的是谁」打印出来。
+## P80 ★★★★★ `logger` 没导入 + 外层 `except Exception` —— 客户升级丢设置，日志里一个字都没有（v3.4.13 发现，v2.9.7 起潜伏）
+
+**怎么被发现的**
+
+P79 的改名把 `verify_zip_clean_for_new_pc` 弄崩了，修好取包逻辑后，X6 这条**从来没真正跑过**的断言开始红了：
+
+```
+X6a 相邻目录的授权被清空      PASS  {}
+X6b 设置项仍继承（下载目录）  FAIL  None
+```
+
+`DL None` 意味着「相邻旧目录里的 `config.json` 根本没被迁移过来」。但直接调 `find_previous()` 是好的——
+
+**真正的报错**
+
+```python
+userdata._resolve_inner("config.json")
+NameError: name 'logger' is not defined
+  File "sphdl/userdata.py", line 306, in _resolve_inner
+    logger.debug(f"迁移 {fname}：来源在用户目录，保留授权码")
+```
+
+`userdata.py` 里用了 `logger.debug(...)`，但**从来没有 `import logger`**。这一行在「来源不在程序目录 → 保留授权码」分支里，
+也就是**客户把新版本解到另一个文件夹、从相邻旧目录继承配置**的唯一路径。
+
+而 `resolve()` 外层是：
+
+```python
+try:
+    return _resolve_inner(fname)
+except Exception:
+    fallback = app_dir() / fname      # 静默退回程序目录
+    return fallback
+```
+
+于是：**每一步都"正常"，结果是配置没继承，日志干净得像没事发生。**
+
+**影响面**
+
+客户换版本（解压到新文件夹）时，若 `%LOCALAPPDATA%\sphdl\config.json` 还不存在、而相邻旧版本目录里有 config →
+**设置（下载目录、开关、上限）全部丢失**，回到默认值。不报错、不提示，客户只会觉得「怎么每次换版本都要重设一遍」。
+（授权码那条路径当时被 `_sanitize_license` 的语义讨论盖过去了，没人注意到它压根没执行到。）
+
+**修法**
+
+1. `from .logger import logger`（logger 只用标准库，无循环导入风险）。
+2. **外层 except 不再静默**：退回程序目录时打一条 warn，带异常类型与消息 ——
+   这类"写错名字/写错属性"的错以后会出现在客户日志里，客服能查到。
+3. 顺手全量扫了一遍：`sphdl/*.py` 里所有出现 `logger.` 的文件，逐个 AST 校验是否真的导入 —— 其余 19 个文件都正常。
+
+**同一处还修了第二个缺陷：授权判据选错了基准目录**
+
+```python
+# 旧：src 在 app_dir() 之下 → 清授权；否则保留
+_under_appdir = str(src).startswith(str(app_dir()))
+```
+
+**相邻版本目录**（`dist/v9.9.8/<产品名>/config.json`）既不在 `app_dir()` 之下，也不在用户数据目录里，
+于是被当成"客户自己的数据"→ **连授权码一起继承**。后果与红线正相反：把别人的包解压到自己目录旁边，就能白拿授权。
+
+改成只有**来源在 `user_dir()` 里**才保留授权，其余一律"留设置、清授权"。
+客户「换新版本不掉授权」靠的是另一条更早的分支：用户级 config 已存在时直接返回，根本不进迁移。
+
+**判据（写迁移/继承类代码时）**
+
+| 检查点 | 要求 |
+|---|---|
+| 日志调用 | 文件里出现 `logger.` 就必须 `from .logger import logger`；**新增模块先跑一遍 AST 扫描**（见下） |
+| 兜底 except | 不许空 `pass`。至少 `logger.warn` 带异常类型 —— 静默兜底等于把 bug 藏起来 |
+| 目录归属判断 | 判断"是不是客户自己的数据"要用**用户数据目录**做基准，不能用"程序目录之下/之外"反推 |
+| 测试覆盖 | 每条分支都要有断言真的走到。X6 因为前置崩溃从未执行，缺陷因此活了三个月 |
+
+AST 快速扫描（无第三方依赖，可直接粘）：
+
+```python
+import ast, pathlib
+for p in pathlib.Path("sphdl").glob("*.py"):
+    src = p.read_text(encoding="utf-8")
+    if "logger." not in src:
+        continue
+    t = ast.parse(src)
+    ok = any(isinstance(n, ast.ImportFrom) and any(a.name == "logger" for a in n.names)
+             for n in ast.walk(t))
+    if not ok:
+        print("缺 logger 导入:", p)
+```

@@ -37,6 +37,14 @@ import shutil
 import sys
 from pathlib import Path
 
+# ★ v3.4.13 修复：这里原本**没有**导入 logger，但下面 _resolve_inner 的
+#   「来源不在程序目录 → 保留授权码」分支里写了 logger.debug(...)。
+#   那个分支正是「客户把新版本解到另一个文件夹、从相邻旧目录继承设置」的
+#   唯一路径，一走就 NameError；而 resolve() 外层是 `except Exception: 退回程序目录`，
+#   异常被静默吞掉 → 客户升级后设置/授权全不继承，日志里一个字都没有。
+#   logger 只用标准库、无内部依赖，导入安全。
+from .logger import logger
+
 APP_DIR_NAME = "sphdl"
 ENV_OVERRIDE = "SPHDL_DATA_DIR"
 
@@ -202,8 +210,18 @@ def resolve(fname: str) -> Path:
     try:
         return _resolve_inner(fname)
     except Exception:
+        # ★ v3.4.13：这里原来**静默**退回程序目录。
+        #   代价是「迁移逻辑写错」这种问题永远看不见 —— 客户升级后授权/设置
+        #   不继承，日志干净得像没事发生（本次 logger 未导入的 NameError
+        #   就这样藏了好几个版本）。现在至少留一条 warn，客服能查到原因。
         fallback = app_dir() / fname
         _MIGRATED[fname] = fallback
+        try:
+            logger.warn(f"数据迁移失败，退回程序目录：{fname} → {fallback}"
+                        f"（{type(sys.exc_info()[1]).__name__}: "
+                        f"{sys.exc_info()[1]}）")
+        except Exception:                                # noqa: BLE001
+            pass
         return fallback
 
 
@@ -294,16 +312,29 @@ def _resolve_inner(fname: str) -> Path:
             #      或旧版本的用户数据）
             #      → **绝不能清**，那正是要保留的客户授权
             #
-            #   判断依据：src 是否位于 app_dir()（程序所在目录）之下。
+            #   ★★★ v3.4.13 修正判断依据 ★★★
+            #
+            #   原来是「src 是否位于 app_dir() 之下」→ 清。
+            #   这个判据漏了一整类：**相邻版本目录**
+            #     dist/v9.9.8/多平台视频下载器/config.json
+            #   它既不在 app_dir（v9.9.9/…）之下，也不在用户数据目录里，
+            #   于是被当成「客户自己的数据」→ 连授权码一起继承。
+            #   后果与设计相反：把别人的包（或开发机另一份目录）解压到旁边，
+            #   就能白拿授权 —— 而这正是本函数 ★★★ 里写的红线。
+            #
+            #   正确判据：**只有**来源在用户数据目录里才保留授权；
+            #   其余（程序目录 / 相邻版本目录 / 任何其它位置）一律清授权、留设置。
+            #   客户「换新版本不掉授权」靠的是上面 ① ——
+            #   用户级 config 已存在时直接返回，根本不走迁移。
             try:
-                _under_appdir = str(src.resolve()).lower().startswith(
-                    str(app_dir().resolve()).lower())
+                _under_userdir = str(src.resolve()).lower().startswith(
+                    str(user_dir().resolve()).lower())
             except Exception:
-                _under_appdir = False
-            if _under_appdir:
-                _sanitize_license(target)
-            else:
+                _under_userdir = False
+            if _under_userdir:
                 logger.debug(f"迁移 {fname}：来源在用户目录，保留授权码")
+            else:
+                _sanitize_license(target)
         _MIGRATED[fname] = target
         return target
 

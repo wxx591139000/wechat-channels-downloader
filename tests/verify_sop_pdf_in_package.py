@@ -50,7 +50,11 @@ print()
 print("=" * 74)
 print("S3 源文件")
 print("=" * 74)
-src = ROOT.parent / "docs" / "CA证书手动安装SOP.pdf"
+# ★ 源文件在 sphdl/docs/ 下（ROOT 就是 sphdl/）。原来写成 ROOT.parent/"docs"
+#   指到了仓库上一级，S3a 一直 FAIL 却没人管。
+src = ROOT / "docs" / "CA证书手动安装SOP.pdf"
+if not src.exists():
+    src = ROOT.parent / "docs" / "CA证书手动安装SOP.pdf"
 print(f"  路径: {src}")
 check("S3a 源文件存在", src.exists(), str(src.exists()))
 if src.exists():
@@ -63,7 +67,10 @@ print()
 print("=" * 74)
 print("S4-S7 包内验证")
 print("=" * 74)
-zips = sorted((ROOT / "dist").glob("*.zip"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _zips import all_zips                                  # noqa: E402
+
+zips = all_zips(ROOT)
 check("S4a dist 里有 zip", bool(zips), f"{len(zips)} 个")
 if zips:
     # 取含 SOP 的最新包（v2.2.19 起）

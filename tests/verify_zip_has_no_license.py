@@ -72,7 +72,10 @@ print()
 print("=" * 74)
 print("G5 真实 zip 检查")
 print("=" * 74)
-zips = sorted((ROOT / "dist").glob("*.zip"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _zips import all_zips                                  # noqa: E402
+
+zips = all_zips(ROOT)
 if not zips:
     check("G5 有可检查的 zip", False, "dist 下没有 zip")
 else:

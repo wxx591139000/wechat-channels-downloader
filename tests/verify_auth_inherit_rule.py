@@ -26,6 +26,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from sphdl.config import APP_NAME                            # noqa: E402
+# ★ 目录名一律用 config.APP_NAME，不手写中文名 ——
+#   2026-11-23 改名时这里硬编码的旧名没跟着改，测试对着不存在的
+#   旧目录跑、报 FileNotFoundError。
+
 R = []
 
 
@@ -42,7 +47,7 @@ _orig_frozen, _orig_appdir = U.is_frozen, U.app_dir
 
 def setup(tmpname):
     tmp = Path(tempfile.mkdtemp(prefix=tmpname + "_"))
-    app = tmp / "dist" / "v2.2.7" / "微信视频号下载器"
+    app = tmp / "dist" / "v2.2.7" / APP_NAME
     app.mkdir(parents=True)
     local = tmp / "LocalAppData"
     local.mkdir()
@@ -86,7 +91,7 @@ print("=" * 76)
 print("L4 相邻版本目录带授权 → 也不继承")
 print("=" * 76)
 tmp2, app2, local2 = setup("adj")
-oldver = tmp2 / "dist" / "v2.2.3" / "微信视频号下载器"
+oldver = tmp2 / "dist" / "v2.2.3" / APP_NAME
 oldver.mkdir(parents=True)
 (oldver / "config.json").write_text(json.dumps({
     "license_codes": {"1": "OLD-VERSION-AUTH"},
@@ -155,7 +160,11 @@ print("=" * 76)
 print("L6 打包产物不含授权")
 print("=" * 76)
 import zipfile
-zips = sorted((ROOT / "dist").glob("*.zip"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _zips import latest_zip                                # noqa: E402
+
+_zp = latest_zip(ROOT)
+zips = [zips_ for zips_ in ([_zp] if _zp else [])]
 if zips:
     z = zipfile.ZipFile(zips[-1])
     names = z.namelist()
