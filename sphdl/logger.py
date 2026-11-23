@@ -2,8 +2,40 @@
 import datetime
 import os
 import sys
+import tempfile
 import threading
 from pathlib import Path
+
+
+def _log_dir(base_dir: Path) -> Path:
+    """决定日志目录（★ v3.4.15，P81）。
+
+    为什么需要它：测试脚本会 new SphAddon 并调真实 logger，日志原来**无条件**
+    写进 logs/sphdl.log —— 于是 tests/verify_v3411_slowlink.py 造的假故障
+    `finder.video.qq.com: ConnectionResetError: upstream timeout` 会带着
+    **当前时间戳**混进运行中程序的日志里。排查时看到它，会误判成「真机上
+    视频 CDN 连不上」，据此去改网络层（实测 finder.video.qq.com 只有 A 记录、
+    TCP 31ms / TLS 190ms，本机完全正常）。
+
+    规则（优先级从高到低）：
+      1. 环境变量 SPHDL_LOG_DIR —— 支持/排障可把日志导到任意目录；
+      2. 入口脚本位于 tests/ 下 → 落系统临时目录（测试绝不污染生产日志）；
+      3. 其余 → 应用主目录 logs/（生产行为不变）。
+    """
+    override = os.environ.get("SPHDL_LOG_DIR")
+    if override:
+        return Path(override)
+    try:
+        argv0 = (sys.argv[0] or "").strip()
+        if argv0:
+            p = Path(argv0).resolve()
+            # 只认「脚本名.py 且父目录叫 tests」——冻结包 sys.argv[0] 是 exe，
+            # 不会命中；直接 python -c 也没有文件名，同样不命中。
+            if p.suffix == ".py" and p.parent.name == "tests":
+                return Path(tempfile.gettempdir()) / "sphdl-test-logs"
+    except Exception:
+        pass
+    return base_dir / "logs"
 
 
 class Logger:
@@ -25,7 +57,9 @@ class Logger:
         self._log_bytes = 0
         # 日志落在应用主目录下（开发=sphdl/logs/，冻结=exe 旁 logs/）
         from .config import BASE_DIR
-        self._log_path = str(BASE_DIR / "logs" / "sphdl.log")
+        self._log_path = str(_log_dir(BASE_DIR) / "sphdl.log")
+        # 默认位置（用于在 session 抬头标注「本次日志没落在生产目录」）
+        self._default_log_path = str(BASE_DIR / "logs" / "sphdl.log")
 
     def _open_log_file(self):
         """惰性打开落盘日志（追加+行缓冲）；失败则静默降级为仅控制台"""
@@ -35,6 +69,10 @@ class Logger:
                 self._rotate_if_large()
                 f = open(self._log_path, "a", encoding="utf-8", buffering=1)
                 f.write(f"\n===== session {datetime.datetime.now():%Y-%m-%d %H:%M:%S} pid={os.getpid()} =====\n")
+                if self._log_path != self._default_log_path:
+                    # 明示来源，免得看日志的人把它当成生产程序写的（P81）
+                    f.write(f"[--:--:--] [NOTE ] 日志目录被改写：{self._log_path}"
+                            "（测试进程或 SPHDL_LOG_DIR）\n")
                 self._log_file = f
                 self._log_bytes = os.path.getsize(self._log_path)
             except Exception:
