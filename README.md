@@ -50,7 +50,7 @@
 
 ### 方式 A：免安装便携版（推荐，无需 Python 环境）
 
-1. 下载 `dist/多平台视频下载器-v3.4.14-win64-portable.zip`，解压到任意目录
+1. 下载 `dist/多平台视频下载器-v3.4.15-win64-portable.zip`，解压到任意目录
    （建议路径不含中文/空格，如 `D:\sphdl\`）
 2. 双击 `多平台视频下载器.exe`
 3. 首次使用先装 CA 证书（见下节）
@@ -240,10 +240,11 @@ CDN 对单连接限速（约 400KB 一掐 + 微信 UA 50-85KB/s），这是上�
 
 ## 版本
 
-当前版本：**v3.4.14**
+当前版本：**v3.4.15**
 
 | 版本 | 日期 | 变更 |
 |---|---|---|
+| **v3.4.15** | 2026-11-23 | **测试把假故障写进了生产日志，然后我们自己信了**（P81）：`tests/verify_v3411_slowlink.py` 为了验证慢流诊断，造了一条 `finder.video.qq.com → ConnectionResetError: upstream timeout` 的假流交给真实 addon，而 `logger` 的目标文件是硬编码的 —— 于是这条**假的**「视频 CDN 连不上」带着**当前时间戳**混进了运行中程序的 `logs/sphdl.log`，复查「抓不到视频」时差点据此去改网络层；实测 `finder.video.qq.com` 只有 A 记录无 AAAA、直连 TCP 31ms / TLS 190ms、经本工具代理 296ms（HTTP 400 只因用了假 encfilekey），链路完全正常。修：`logger._log_dir()` 三档判定（`SPHDL_LOG_DIR` 环境变量 → 指定目录供排障导出；入口脚本在 `tests/` 下 → 系统临时目录；其余 → 生产 `logs/`，**生产行为不变**），临时日志抬头多一行 `[NOTE] 日志目录被改写`。**同时把 `kind=nocache` 的成因说全**：原来只写「页面来自本地缓存」，但 v3.4.14 真机现场是另一种 —— 页面在 22:46 那次会话（端口 **18901**）里已加载并注入钩子，22:49 GUI 起在 **8899**，页面没重新加载 → 钩子一直往**已退出的 18901** 上报（`no-cors` + `try/catch`，前端不报错、后端心跳恒 0），日志表现为「隧道×56、finder 流 20 次、页面注入 0 次、捕获 0 个」。现文案分清「本地缓存」与「上一轮/别的端口加载」，动作仍是关窗口重开但说法不能错。新增 `verify_v3414_log_isolation.py`(9，用**文件 size+mtime 前后对比**真量生产日志没被写，并真跑子进程验证生产入口不改道) 与 `verify_v3414_e2e_capture.py`(19，**端到端**：真起 mitmproxy → 真取视频号页面断言钩子注入且上报端口跟随监听端口 → 以 webview 身份 POST `/__sphdl/bridge` 送真实 objectDesc → 断言捕获出 url/decode_key/md5/描述、重复上报不插第二行)。PITFALLS 新增 P81/P82 |
 | **v3.4.14** | 2026-11-23 | **v3.4.13 的三处硬伤当天补掉**（都是跑回归时被前一处崩溃顺带暴露的，与清缓存/改名功能无关，但与**客户数据**有关）：① `sphdl/userdata.py` 用了 `logger.debug()` 却**从未 import logger** —— 该行在「从相邻旧版本目录继承配置」的唯一分支里，一走到就 `NameError`，而 `resolve()` 外层是 `except Exception: 静默退回程序目录`，于是客户换版本解压到新文件夹时**下载目录/开关/上限全部丢失且无任何提示**（v2.9.7 起潜伏）；现补导入，并把静默兜底改成 `logger.warn` 带异常类型，这类错误以后会出现在客户日志里。② 授权迁移判据用错基准：原来「src 不在 `app_dir()` 之下→ 保留授权」，把**相邻版本目录**（`dist/v9.9.8/<名>/config.json`）误当成客户自有数据 → 连授权码一起继承，等于把包解压到别人目录旁边就能白拿授权；改为**只有来源在 `user_dir()` 里**才保留授权，其余一律留设置、清授权。③ 产品名收敛到单一事实源 `sphdl/config.py: APP_NAME`（原本手写在窗口标题/release.py/.spec×2/使用说明/3 个测试目录名里，改名时静默失联）；新增 `tests/verify_v3413_appname.py`(13) 与 `tests/_zips.py`——四个测试原来用 `sorted(glob('*.zip'))[-1]` 靠**文件名字典序**取最新包，改名后「多」<「微」导致它们**静默地在检查上一版旧包并全绿**，新包一次都没被检查；现按版本号解析取包，并打印「被测包」便于核对。PITFALLS 新增 P79/P80 |
 | **v3.4.13** | 2026-11-23 | **修「页面压根不发请求」——比 304 更彻底的一层**（用户 11-23 22:00 现场：缓存清掉前，`channels.weixin.qq.com` 在代理里 **0 次**、`res.wx.qq.com` **0 次**，但视频在播、`finder_videoCache_*` 在同步更新）。微信 4.2 把视频号页面缓存在磁盘 `%APPDATA%\Tencent\xwechat\radium\web\profiles\webview_<hash>\Cache`（实测 155.7MB / 223 文件，**最后写入 10-30 15:16，之后 24 天没写过**），重开窗口甚至重启微信都只是把旧窗口恢复回来、从磁盘读页面 —— **连条件请求都不发，304 那条修法够不着**。修：新增 `sphdl/wxwebcache.py`，启动嗅探时后台扫描，只在「缓存 ≥5MB 且 6 小时没写入」时把 `Cache`/`Code Cache` 重命名为 `.bak-<日期>`（可回滚、只留最新 2 份），并只杀 `WeChatAppEx.exe` 渲染进程（不动主进程、不动聊天记录、不碰 `Local Storage`/`IndexedDB`/`Network` 登录态）；清完日志明确提示「视频号窗口会被关闭，请重新打开」。配合 v3.4.12 的 `no-store`，清一次即根治、不再复发。**同时更名**：窗口标题/exe/zip/spec/使用说明标题 全部 `微信视频号下载器` → `多平台视频下载器`（内部包名 `sphdl` 不变，客户配置与授权码不受影响）。新增 `verify_v3413_wxcache.py`(22) |
 | **v3.4.12** | 2026-11-23 | **修「换了新版本反而抓不到」——注入 0 次不是钩子代码坏了，是页面返回 304 没有 body**（用户 11-23 本机：v3.4.10 能抓、v3.4.11 抓不到；日志「连接×35/隧道×35、finder.video.qq.com 24 次、页面注入 0 次、捕获 0 个」）。视频号窗口是 webview，重开同一页会发 `If-None-Match` 条件请求，服务器回 **304**（`Content-Length: 0`）——而注入点开头就是 `if resp.status_code not in (200, 206): return`，304 被挡在门外，**没有 body 就没有可改写的 HTML**，钩子无处可挂；但视频流照样走代理，于是「有流量有播放、注入 0、捕获 0」与「页面没打开」表现一致。真机对照：同一 URL 直连带 ETag → 304；经本工具代理 → 200 / 10982B / 页面含 `__sphdl_hooked`。修：①`request()` 对 `BRIDGE_HOOK_HOSTS` 的 GET 剥掉 `If-None-Match`/`If-Modified-Since`/`If-Range`，强制服务器回 200（救机器上已存旧缓存的第一次）；②`responseheaders()` 给视频号 HTML 加 `Cache-Control: no-store` 并删 `ETag`/`Last-Modified`/`Expires`（否则下次又 304、问题周期性复发），同时把该页面从流式改回全缓冲（流式时 `if streaming: return` 也会跳过注入）；③诊断留痕：新增 `stat_bridge_html`/`stat_bridge_refresh`（每轮清零、`sniff_diagnostics` 暴露），非 200 的 HTML 直接 warn，看门狗新增第四类 `kind=nocache`（page>0 且 injected==0 且 bridge_html==0 → 页面来自缓存，文案改为「关窗口重开」且**隐藏「帮我退出微信」按钮**，因为缓存在磁盘上、退微信没用）；④修掉一个谎报：`_hook_watchdog` 里 `bridge_age` 从未收到时是 1e9 → **一有流就报「90 秒以上没有钩子」**（用户日志启动 17 秒就报），改为「流持续 90 秒仍无钩子才报」。新增 `verify_v3412_bridge_cache.py`(19，含真机 304 vs 200 对照) |
