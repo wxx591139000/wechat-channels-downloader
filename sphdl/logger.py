@@ -51,7 +51,11 @@ class Logger:
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.debug_enabled = False
+        # ★ v3.4.16：debug 原来是个**永远为假**的死开关 —— 全仓没有任何地方把它置真，
+        #   于是「每个请求一行」的 📡 日志在生产里从未出现过，排查「请求到底有没有
+        #   到 finder.video.qq.com」只能靠猜。改为环境变量开关：
+        #     set SPHDL_DEBUG=1 && 多平台视频下载器.exe
+        self.debug_enabled = os.environ.get("SPHDL_DEBUG", "").strip() not in ("", "0")
         self._subscribers = []
         self._log_file = None
         self._log_bytes = 0

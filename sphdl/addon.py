@@ -28,6 +28,7 @@ from . import config
 from . import shared
 from .dedup import (PREFIX_MD5, PREFIX_NONCE, PREFIX_OID, PREFIX_URL,
                     aliases_of, is_known_in, legacy_key, short_id)
+from .entities import VideoData
 from .logger import logger
 from .parser import (extract_from_object_desc, iter_object_descs,
                      iter_object_desc_entries, extract_comments)
@@ -344,6 +345,13 @@ class SphAddon:
         self._mp_done = set()
         self.auto_download = auto_download
         self.allow_images = allow_images
+        # ★ v3.4.16 裸流兜底：微信 4.2 起视频号首页/播放页是原生渲染（实测 0 次
+        #   channels.weixin.qq.com 请求、注入 0 次），没有 HTML ⇒ 拿不到 object_desc。
+        #   这条开关决定「只剩流可抓时，要不要把没标题的那条也收进清单」。
+        #   GUI 里不做开关（用户要的就是"能抓到"），留属性是给测试与排障关掉用。
+        self.bare_capture = True
+        self._bare_seen = set()       # 已收过的裸流（encfilekey），去重
+        self._bare_lock = _threading.Lock()
         # 可选 fn(vd)->bool：GUI 跨会话去重（records.json 已有该视频/链接则 True）。
         # 在自动下载提交前拦截，避免"列表去重跳过了、文件却重复下载"（v2.0.5 修复）
         self.duplicate_check = None
@@ -1556,12 +1564,25 @@ class SphAddon:
             return
         host = flow.request.host
         # 206 = Range 分片流，视频号 CDN 拉流特征 → 用于看门狗判断"正在播放"
-        if resp.status_code == 206:
+        # ★ v3.4.16：把 200 也算上。CDN 对不带 Range 的请求直接回 200 全量，
+        #   原来只认 206 → 「视频明明在播，心跳却一直写『流活动 77s前』」，
+        #   看门狗据此判定"没在播"，把用户往错误方向引。
+        _ctype_m = (resp.headers.get("content-type") or "").lower()
+        if resp.status_code == 206 or (resp.status_code == 200
+                                       and ("video/" in _ctype_m)):
             self.last_stream_ts = time.time()
         # 自然捕获（v2.0.7）：播放器请求某条视频的流/封面 → 命中候选并捕获
         #   ★ 只依赖 request.path，不需要 body → 流式下同样有效
         if "stodownload" in flow.request.path:
-            self._maybe_capture_from_stream(flow.request.path)
+            hit = self._maybe_capture_from_stream(flow.request.path)
+            if not hit:
+                # ★ v3.4.16 裸流兜底：微信 4.2 把视频号首页/播放页改为**原生渲染**，
+                #   `channels.weixin.qq.com` 的 HTML 一次都不请求（日志实测：注入 0 次、
+                #   心跳 0、但 finder.video.qq.com 的 stodownload 有 206/200 流）——
+                #   没有 HTML 就没有钩子，object_desc 拿不到。此时**只凭播放流本身**
+                #   把视频收进清单（标题留空，界面显示「未取到标题」），
+                #   否则用户看到的就是「视频在播、清单一条没有」。
+                self._capture_bare_stream(flow, resp)
         if streaming:
             return
 
@@ -1732,20 +1753,23 @@ class SphAddon:
             logger.ok(f"📺 长视频整页捕获：本页另入 {long_added} 条"
                       f"（时长 ≥{self.LONG_VIDEO_SEC // 60} 分钟，多为直播回放）")
 
-    def _maybe_capture_from_stream(self, url: str):
-        """播放器请求某条视频的流/封面 → 捕获命中的候选 + 后续 LOOKAHEAD 条。"""
+    def _maybe_capture_from_stream(self, url: str) -> bool:
+        """播放器请求某条视频的流/封面 → 捕获命中的候选 + 后续 LOOKAHEAD 条。
+
+        返回值：**真的捕获到了**才 True（v3.4.16 起需要它来判「要不要走裸流兜底」）。
+        """
         if not self.natural_capture:
-            return
+            return False
         efk = _extract_encfilekey(url)
         if not efk:
-            return
+            return False
         with self._pending_lock:
             if not self._pending:
-                return
+                return False
             idx = next((i for i, p in enumerate(self._pending)
                         if p["efk"] == efk), -1)
             if idx < 0:
-                return
+                return False
             end = min(len(self._pending), idx + 1 + self.LOOKAHEAD)
             batch = self._pending[idx:end]
             del self._pending[idx:end]
@@ -1753,6 +1777,56 @@ class SphAddon:
             logger.info(f"🎯 播放命中：捕获当前播放 + 后续 {len(batch) - 1} 条缓存")
             for p in batch:
                 self._handle(p["vd"], source=p["source"])
+            return True
+        return False
+
+    def _capture_bare_stream(self, flow: http.HTTPFlow, resp) -> None:
+        """（v3.4.16）裸流兜底：只凭播放流 URL 收一条，专治「页面没有可注入的 HTML」。
+
+        为什么必须有这条路：
+          微信 4.2 起视频号首页/播放页变成**原生渲染**（实测：全程 0 次
+          `channels.weixin.qq.com` 请求、注入 0 次、心跳 0，但 `finder.video.qq.com`
+          的 `stodownload` 有 200/206 流）。没有 HTML ⇒ 钩子无处可挂 ⇒ object_desc
+          永远拿不到。这条路至少把**能下下来的东西**收进清单，而不是让用户看着
+          「视频在播、清单一条没有」。
+        代价（必须让用户看得见）：
+          拿不到标题/点赞等字段 —— 描述留空（界面显示「未取到标题」），
+          身份用 URL 里的 encfilekey 去重（同一视频反复播只收一条）。
+        """
+        if not self.bare_capture:
+            return
+        path = flow.request.path or ""
+        # ★ 只有**真视频**才收：`stodownload` 这个路径也用于封面/缩略图
+        #   （实测 image/jpg 27KB 也会命中），不加这道闸表里会塞满「0.0MB 的 mp4」。
+        ctype = (resp.headers.get("content-type") or "").lower()
+        if not ctype.startswith("video/"):
+            logger.debug(f"🩹 裸流兜底跳过（不是视频响应：{ctype or '无类型'}）")
+            return
+        efk = _extract_encfilekey(path)
+        key = efk or path[:120]
+        with self._bare_lock:
+            if key in self._bare_seen:
+                return
+            self._bare_seen.add(key)
+        try:
+            qs = parse_qs(urlparse(path).query)
+        except Exception:                                    # noqa: BLE001
+            qs = {}
+        dk = ""
+        for k in ("decode_key", "decodekey", "decodeKey"):
+            v = qs.get(k)
+            if v:
+                dk = v[0]
+                break
+        try:
+            size = int(resp.headers.get("content-length") or 0)
+        except Exception:                                    # noqa: BLE001
+            size = 0
+        url = f"https://{flow.request.host}{path}"
+        vd = VideoData(url=url, decode_key=dk, size=size)
+        logger.info("🩹 未取到标题：该页面没有可注入的 HTML（微信 4.2 原生渲染），"
+                    "改按播放流捕获 —— 清单里这条没有标题/点赞数")
+        self._handle(vd, source="裸流兜底")
 
     # ---------- v3.4.4 别名去重（调用方需持有 _seen_lock 的部分见注释） ----------
     def _owner_of_aliases(self, aliases):

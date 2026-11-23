@@ -251,6 +251,25 @@ class Pipeline:
                 logger.ok(f"下载并解密完成: {final}  ({final.stat().st_size / 1024 / 1024:.1f} MB)")
                 self._emit("done", vd, str(final))
             else:
+                # ★ v3.4.16：**没有钥匙但文件是加密的** —— 旧版直接当成功保存，
+                #   用户拿到一个 1.5MB 的「mp4」，双击打不开，还以为软件坏了。
+                #   实测（微信 4.2 视频号）：流是加密分片（整段无 ftyp/moov），
+                #   decode_key 只在网页版 API 的 object_desc 里，原生播放拿不到。
+                #   这种情况必须**明说原因**，不能假装下载成功。
+                if is_encrypted(head):
+                    logger.error(
+                        "视频是加密的，但没有解密钥匙（decode_key）—— 保存下来也无法播放。"
+                        "微信 4.2 的视频号走原生播放：页面没有 HTML 可注入，"
+                        "拿不到 object_desc 里的 decode_key。"
+                        "解决办法：在该视频上点「转发 → 复制链接」，把链接在微信里打开，"
+                        "页面出来后再播放，就能连钥匙一起抓；或把微信回退到 4.1 及更早版本。")
+                    try:
+                        raw.unlink(missing_ok=True)
+                    except Exception:                        # noqa: BLE001
+                        pass
+                    self._emit("failed", vd,
+                               "视频加密且缺少解码钥匙（微信 4.2 原生播放）")
+                    return
                 raw.replace(final)
                 logger.ok(f"下载完成（无需解密）: {final}  ({final.stat().st_size / 1024 / 1024:.1f} MB)")
                 self._emit("done", vd, str(final))

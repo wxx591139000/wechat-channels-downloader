@@ -5215,7 +5215,15 @@ class App:
                 elif page == 0 and other >= 3 and age >= 0 and age < 180:
                     self._wd_popup_shown = True
                     self._wd_last_warn = time.time()
-                    self._warn_capture_failed("nopage", other, st)
+                    # ★ v3.4.16：先分清「没打开视频号」和「微信 4.2 原生播放」。
+                    #   后者是**结构变了**：视频号首页/播放页不再是 webview，
+                    #   一个 channels.weixin.qq.com 的 HTML 都不请求，但视频流
+                    #   （finder.video.qq.com 的 stodownload 分片）照样走代理。
+                    #   这两者动作完全不同：前者去打开窗口，后者去用「转发→链接」。
+                    _hosts = [h for h, _c in (st.get("wx_hosts") or [])]
+                    _streaming = any("finder.video.qq.com" in h for h in _hosts)
+                    self._warn_capture_failed("native" if _streaming else "nopage",
+                                              other, st)
                 # ★ v3.4.12（用户 2026-11-23：3.4.11 抓不到，v3.4.10 同一台机器能抓）：
                 #   视频号**页面有请求**（page>0）但一次 HTML 都没收到 → 页面是
                 #   从 webview 本地缓存加载的（有时连条件请求都不发），我们没有
@@ -5261,6 +5269,11 @@ class App:
         elif kind == "nopage":
             _log = (f"⚠ 诊断：只看到微信的其它流量 {n} 次，"
                     f"**没有视频号页面请求**（kind=nopage）｜命中：{_hosts_txt}")
+        elif kind == "native":
+            _log = (f"⚠ 诊断：视频流在走代理（{n} 次流量）但**没有视频号页面**"
+                    f"（kind=native）—— 微信 4.2 把视频号改成原生播放：页面不再走"
+                    f"网络、没有 HTML 可注入，视频流本身是加密分片缺解码钥匙｜"
+                    f"命中：{_hosts_txt}")
         elif kind == "nocache":
             _log = (f"⚠ 诊断：视频号页面有请求 {n} 次，但**一次页面 HTML 都没收到**"
                     f"（kind=nocache）—— 页面没重新从网络加载：要么来自本地缓存，"
@@ -5293,6 +5306,7 @@ class App:
         _bar_txt = {
             "tls": "  证书没生效：微信流量解不开",
             "nopage": "  没看到视频号页面：可能没打开 PC 端「视频号」",
+            "native": "  微信 4.2 原生播放：没有页面可注入，拿不到解码钥匙",
             "nocache": "  视频号页面没重新加载：钩子挂不上",
             "nohook": "  视频号页面在活动，但钩子没挂上",
         }.get(kind, "  检测到视频号在活动，但没抓到视频")
@@ -5317,6 +5331,12 @@ class App:
                    "  · **在电脑版微信里点左侧「视频号」，必须弹出单独的窗口**\n"
                    "  · 手机上看视频号抓不到（流量不经过电脑）\n"
                    "  · 公众号文章里的视频不等于视频号视频（那是另一个功能）\n\n")
+        elif kind == "native":
+            head = "⚠ 微信 4.2 的视频号是原生播放，抓不到解码钥匙"
+            why = ("视频流**确实走了代理**（所以能看出你在播视频），但：\n"
+                   "  · 视频号页面不再走网络 → 没有 HTML，钩子挂不上\n"
+                   "  · 拿页面里的 object_desc 才有 decode_key（解码钥匙）\n"
+                   "  · 视频流本身是**加密分片**，没有钥匙保存下来也放不了\n\n")
         elif kind == "nocache":
             head = "⚠ 视频号页面没有重新加载，钩子挂不上"
             why = ("视频号页面确实在活动，但它没有重新从网络加载 —— 我们改不到"
@@ -5356,6 +5376,16 @@ class App:
                      "  4. 只想下公众号文章里的视频：请用「📄 公众号视频」那个入口\n\n"
                      "说明：以上都做了还抓不到，请把「本次命中的微信域名」"
                      "连同日志一起发给客服。")
+        elif kind == "native":
+            _todo = ("这不是设置问题，是微信 4.2 改了架构。两条可用的路：\n"
+                     "  1. **用分享链接打开**（推荐）：在那条视频上点「转发/分享」\n"
+                     "     → 复制链接 → 把链接发给「文件传输助手」→ 在微信里点开\n"
+                     "     它，会弹出一个网页版视频号页面；页面出来后回到嗅探里\n"
+                     "     播放，就能连解码钥匙一起抓（日志出现「🌉 bridge 钩子已注入」）\n"
+                     "  2. **把微信回退到 4.1 或更早**：那时视频号还是网页渲染，\n"
+                     "     直接播放就能抓，不用任何额外操作\n\n"
+                     "说明：视频流虽然能拿到，但它是加密分片；没有 decode_key\n"
+                     "保存下来也放不了，所以本工具不会再把这种残缺文件当成功。")
         elif kind == "nocache":
             _todo = ("按顺序做，第 1 步基本就能解决：\n"
                      "  1. 把视频号窗口**整个关掉**（右上角 ×，不是最小化），\n"
