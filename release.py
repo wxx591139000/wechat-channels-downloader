@@ -717,7 +717,12 @@ def commit_and_tag(v: tuple, note: str):
     #   `dist/v3.2.0/多平台视频下载器/...` 这种二级路径，
     #   -A 会把几百 MB 构建产物一起送进库（2026-10-16 已经翻过同样的车）。
     #   所以按「源码后缀白名单」逐个补，宁可多写几行。
-    for _pat in ("sphdl/*.py", "tests/*.py", "docs/*.md", "*.md"):
+    # ★ v3.4.14：白名单里要带 `*.spec`。
+    #   改名那天 spec 跟着改了名（旧文件删除 + 新文件新增），旧文件被 `-u`
+    #   记成 deleted，**新文件却没人 add** —— 提交里只有"删掉旧 spec"，
+    #   构建照样能跑（PyInstaller 直接读磁盘），但别人 clone 下来没 spec，
+    #   打不了包。同 v3.2.0 那次漏新增模块是一类问题。
+    for _pat in ("sphdl/*.py", "tests/*.py", "docs/*.md", "*.md", "*.spec"):
         run(["git", "add", _pat])
     run(["git", "add", str(PKG), str(CHANGELOG), str(ROOT / "release.py"),
          str(ROOT / ".gitignore"), str(ROOT / "README.md")])

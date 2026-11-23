@@ -67,6 +67,14 @@ check("N2d 只有一个 .spec 且文件名就是产品名",
       len(specs) == 1 and specs[0].stem == APP_NAME,
       str([s.name for s in specs]))
 
+# ★ 改名当天踩到的第二个坑：spec 改名 = 旧文件删除 + 新文件新增。
+#   release.py 的 `git add -u` 只记下"删除旧 spec"，白名单里又没有 *.spec，
+#   于是新 spec 一直游离在版本控制外 —— 构建正常（PyInstaller 直接读磁盘），
+#   别人 clone 下来却打不了包。这条把"白名单必须覆盖 spec"钉住。
+check("N2e release.py 的暂存白名单包含 *.spec",
+      '"*.spec"' in rel_src or "'*.spec'" in rel_src,
+      "release.py 的 add 白名单里没有 *.spec")
+
 print()
 print("=" * 74)
 print("N3 .spec 里的 exe 名 / 窗口标题 / 使用说明标题")
