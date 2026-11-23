@@ -259,10 +259,14 @@ class Pipeline:
                 if is_encrypted(head):
                     logger.error(
                         "视频是加密的，但没有解密钥匙（decode_key）—— 保存下来也无法播放。"
-                        "微信 4.2 的视频号走原生播放：页面没有 HTML 可注入，"
-                        "拿不到 object_desc 里的 decode_key。"
-                        "解决办法：在该视频上点「转发 → 复制链接」，把链接在微信里打开，"
-                        "页面出来后再播放，就能连钥匙一起抓；或把微信回退到 4.1 及更早版本。")
+                        "微信 4.2 的视频号走原生播放：媒体地址和解密钥匙由微信内部通道下发，"
+                        "**全程不出现在 HTTP 上**（实测：分享页 `/finder-preview/pages/sph` "
+                        "是网页，但它的 get_feed_info 只回描述/点赞数，没有 media；"
+                        "decode_key 由 native 经 JSBridge 交给页面）。所以代理抓不到钥匙，"
+                        "这不是本软件的缺陷，是协议层面的封堵。"
+                        "可行做法：①把微信回退到 4.1 及更早版本（那时视频号是网页版，"
+                        "decode_key 随 object_desc 走网络，本软件可直接抓）；"
+                        "②用手机端另存/其它导出工具拿到成片。")
                     try:
                         raw.unlink(missing_ok=True)
                     except Exception:                        # noqa: BLE001

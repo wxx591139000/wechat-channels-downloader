@@ -3446,3 +3446,83 @@ tests/verify_v3411_slowlink.py:124:  f4.error = "ConnectionResetError: upstream 
 - 别再把「下载完成（无需解密）」当成好消息 —— 文件头不是 `ftyp` 就是失败。
 - 别为了修这个去动网络层（IPv6/DNS/PAC）：本机 `finder.video.qq.com` 只有 A 记录，
   直连 TCP 31ms / TLS 190ms，代理路径 296ms，链路一直是好的（P81 同源教训）。
+
+---
+
+## P84 ★★★★★ `response()` 只认 200/206，把 201 的接口响应整个丢掉 —— 分享页的 object_desc 就是这样漏的（v3.4.17）
+
+**现象**
+
+微信 4.2 桌面端点 `https://weixin.qq.com/sph/<id>` 分享链接，日志里明明有
+`🌉 bridge 钩子已注入`，页面也确实渲染并播放，但清单里还是「未取到标题」，
+最后照旧报「加密无钥匙」。看起来像"页面进来了却没用"，容易被误判成钩子失效。
+
+**真因（2026-11-24 00:20 真机取证，微信 4.2.0.13）**
+
+`addon.py: response()` 里有一句
+
+```python
+if resp.status_code not in (200, 206):
+    return
+```
+
+而分享页取数的接口是 `POST /finder-preview/api/feed/get_feed_info`，
+**返回 201**。于是：
+
+- 不在白名单 → 直接 `return`；
+- 不走「API 直嗅」→ 不解析、不打日志；
+- 与「接口里没有数据」在日志上**完全不可区分** → 排查一路往证书/网络/钩子跑偏。
+
+**四条入口的实测结论（同一晚逐条验过，别再重复试）**
+
+| 入口 | 容器 | 有 HTML？ | 能拿 decode_key？ |
+|---|---|---|---|
+| 发现 → 视频号（面板） | 原生（Qt 渲染） | ✗ 0 次 | ✗ |
+| 聊天里的视频号卡片 | `lite` 页（`pf=lite`） | ✗ 页面外壳是本地包 | ✗（数据由 native 经 JSAPI 注入） |
+| 搜一搜里播放 | 原生 | ✗ | ✗ |
+| `weixin.qq.com/sph/<id>` 分享链接 | **真网页** `finder-preview/pages/sph`（`pf=web`） | ✓ 200 text/html 2733B，钩子注入成功 | ✗ `get_feed_info` 只回 `description`/点赞/封面，**没有 media**；钥匙由 native 交给页面 |
+
+补充证据：分享页请求里 `exportkey=$(exportkey)$` 是**未替换的模板变量**，
+说明页面并不靠 URL 参数拿数据；它加载的 `wasm_video_decode` 与 `blob_storage`
+里的 7.5MB blob 也只是解密器本体，不是解好的视频。
+
+**所以「桌面没有复制链接」也是 P83 的一处错**
+
+P83 让客户「点转发 → 复制链接」。实测桌面版：播放器「转发」菜单只有
+**转发给朋友 / 分享到朋友圈 / 收藏**；聊天里右键视频号卡片只有
+**静音播放 / 转发… / 收藏 / 多选 / 提醒 / 引用 / 删除** —— **都没有「复制链接」**。
+复制链接只有手机端有。文案已按此改写（`pipeline.py` / `gui.py: kind=native`），
+`verify_v3417_http201_sniff.py: E1~E5` 守住了不许再写回去。
+
+**修法**
+
+```python
+if not (200 <= resp.status_code < 300):
+    return
+```
+
+收口成 2xx 通吃（201/202/204 同理）。非 2xx（304/4xx/5xx）照旧不碰。
+`_save_miniapp_media()` 里那处 200/206 保留 —— 那是 Range 直下 mp4，语义正确。
+
+**顺手加的取证开关（默认不写盘）**
+
+`SPHDL_DEBUG=1` 时把 `finder-preview` 的响应（HTML/JSON，<512KB）落盘到
+`<日志目录>/finder_preview_dump.jsonl`（含请求体）。这次就是靠它看清
+`get_feed_info` 的真实结构。注意：`logger._log_dir` 是**模块级函数**，
+写成 `logger._log_dir(...)` 会 `AttributeError` 并被外层 `except` 吞掉
+（第一版就这么踩的，靠"文件没出现"才发现的）。
+
+**判据**
+
+| 观测 | 结论 |
+|---|---|
+| `API直嗅 ... object_desc=✗ 未含` 且路径是 `finder-preview/api/feed/get_feed_info` | 这是**正常**的：该接口只给社交信息 |
+| 想确认某个接口到底回了什么 | 开 `SPHDL_DEBUG=1`，看 `finder_preview_dump.jsonl`，别靠猜 |
+| 抓到条目但标题空、统计 0 | 先看 201 有没有被挡（本 P） |
+
+**别做的事**
+
+- 别再用「网络里有没有 decode_key」来判断"这条路行不行"——4.2 上它根本不出现。
+- 别把 200/206 这种白名单写进通用响应处理；要写就写 2xx 区间。
+- 别拿浏览器直接 GET `channels.weixin.qq.com/finder-preview/...` 来复现：没有微信的
+  cookie 会得到 `{"desc":"非法请求","errCode":10012}`（66B），那不是接口坏了。

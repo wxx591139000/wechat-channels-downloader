@@ -14,6 +14,14 @@
 
 
 
+## [3.4.17] - 2026-11-24
+
+- **修 P84：`response()` 只认 200/206，把 201 的接口响应整个丢掉** —— 视频号分享页 `POST /finder-preview/api/feed/get_feed_info` 返回 201，被白名单挡掉，不嗅探、不记日志，与「接口没数据」在日志上不可区分。收口改成 2xx 通吃
+- 四条入口实测（面板 / 聊天卡片 / 搜一搜 / `weixin.qq.com/sph` 分享链接）确认 decode_key 全程不出现在 HTTP 上：分享页是真网页、钩子能注入、`get_feed_info` 只回描述与点赞数，media 由 native 经 JSAPI 交给页面
+- 纠正 P83 的错误指导：桌面版 4.2 的「转发」菜单**没有「复制链接」**（右键卡片也没有），只有手机端才有。`pipeline.py` 与 `gui.py:kind=native` 文案按实测重写，`verify_v3417_http201_sniff.py` E1~E5 守住不许写回
+- 新增取证开关：`SPHDL_DEBUG=1` 时把 `finder-preview` 的 HTML/JSON 响应（含请求体）落盘到 `<日志目录>/finder_preview_dump.jsonl`，默认不写盘
+- 新增 `tests/verify_v3417_http201_sniff.py`（17 项）：201/200/202 必抓、304/500 不抓、分享页真实结构不崩不误判、文案守卫、默认不落盘
+
 ## [3.4.16] - 2026-11-23
 
 - 微信4.2原生播放：debug开关复活(SPHDL_DEBUG)、流活动认200、裸流兜底只收video/*并按encfilekey去重、加密无钥匙不再假装成功、诊断新增 kind=native 并给出「转发链接/回退版本」两条可行路径（P83）

@@ -1560,7 +1560,15 @@ class SphAddon:
                     f"⚠ 视频号页面返回 {resp.status_code}（无页面内容可注入）"
                     "—— 这条来自本地缓存。请「完全关闭视频号窗口」再重新打开，"
                     "只重启微信可能仍命中缓存")
-        if resp.status_code not in (200, 206):
+        # ★ v3.4.17：原来的白名单是 (200, 206)，把 201 挡在门外。
+        #   视频号分享页（`/finder-preview/pages/sph`）拿数据的接口是
+        #   `POST /finder-preview/api/feed/get_feed_info`，**返回 201**
+        #   → 整个响应被这里 return 掉，「API 直嗅」一次都看不到它，
+        #   于是明明页面已经带着 object_desc（含 decode_key）回来了，
+        #   工具却只能退化成「裸流兜底 → 加密无钥匙 → 失败」。
+        #   实测（2026-11-24 00:20）：201 / application/json / 1412B。
+        #   收口改成 2xx 通吃（204、202 同理），非 2xx（含 304/4xx/5xx）照旧返回。
+        if not (200 <= resp.status_code < 300):
             return
         host = flow.request.host
         # 206 = Range 分片流，视频号 CDN 拉流特征 → 用于看门狗判断"正在播放"
@@ -1585,6 +1593,32 @@ class SphAddon:
                 self._capture_bare_stream(flow, resp)
         if streaming:
             return
+
+        # ★★★ v3.4.17：视频号分享页（finder-preview）的数据接口落盘。
+        #   背景（2026-11-24 00:22 实测）：分享链接页 `/finder-preview/pages/sph?id=`
+        #   会请求 `POST /finder-preview/api/feed/get_feed_info`，返回 201 + JSON，
+        #   但 `iter_object_descs` 认不出里面的结构（object_desc=✗ 未含）。
+        #   要把这条链路做成"能用"，必须先看清它到底回了什么。
+        #   只在 SPHDL_DEBUG=1 时落盘，生产不写盘。
+        try:
+            if logger.debug_enabled and "finder-preview" in flow.request.path:
+                _ct = (resp.headers.get("content-type") or "").lower()
+                _body = resp.content or b""
+                if _body and len(_body) < 524288 and ("json" in _ct or "html" in _ct):
+                    # 注意：`_log_dir()` 是 logger 模块级函数，不是实例方法
+                    #（写成 logger._log_dir(...) 会 AttributeError 被 except 吞掉，
+                    #  第一次写这里就踩了）。直接用已算好的 _log_path 的父目录。
+                    _dump = Path(logger._log_path).parent / "finder_preview_dump.jsonl"
+                    with open(_dump, "a", encoding="utf-8") as _f:
+                        _f.write(json.dumps({
+                            "path": flow.request.path[:300],
+                            "req_body": (flow.request.get_text() or "")[:2000],
+                            "status": resp.status_code,
+                            "body": _body.decode("utf-8", "replace"),
+                        }, ensure_ascii=False) + "\n")
+                    logger.debug(f"🧾 finder-preview 响应已落盘: {_dump.name}")
+        except Exception:                             # noqa: BLE001
+            pass
 
         # ★★★ v2.7.9：小程序接口深挖 —— 诊断模式下把所有 JSON 响应落盘。
         #   目的：找出「剧集列表 / 剧集标题」接口（客户要求文件名对齐剧集名）。
