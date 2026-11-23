@@ -35,7 +35,7 @@ def check(name, cond, detail=""):
 USAGE = ROOT / "usage_instructions_v20.txt"
 text = USAGE.read_text(encoding="utf-8")
 lines = text.splitlines()
-TITLE_IDX = next((i for i, l in enumerate(lines) if l.startswith("微信视频号下载器")), 0)
+TITLE_IDX = next((i for i, l in enumerate(lines) if l.startswith("多平台视频下载器")), 0)
 TITLE = lines[TITLE_IDX]
 gui = (ROOT / "sphdl" / "gui.py").read_text(encoding="utf-8", errors="replace")
 cfg = (ROOT / "sphdl" / "config.py").read_text(encoding="utf-8", errors="replace")
@@ -46,7 +46,7 @@ import release  # noqa: E402
 print("=" * 74)
 print("U 纯净度（使用说明只写用户用得上的）")
 print("=" * 74)
-check("U1 标题行保留版本号占位", re.match(r"^微信视频号下载器 v\d+\.\d+\.\d+ · 使用说明$",
+check("U1 标题行保留版本号占位", re.match(r"^多平台视频下载器 v\d+\.\d+\.\d+ · 使用说明$",
                                     TITLE) is not None, TITLE)
 bad = release.lint_usage_doc(text)
 check("U2 全文无非用户内容（lint 0 命中）", not bad,
@@ -118,7 +118,7 @@ with tempfile.TemporaryDirectory() as td:
     staged = (out / "使用说明.txt").read_text(encoding="utf-8")
 s_lines = staged.splitlines()
 check("S1 标题已换成 v9.9.9",
-      s_lines[TITLE_IDX] == "微信视频号下载器 v9.9.9 · 使用说明",
+      s_lines[TITLE_IDX] == "多平台视频下载器 v9.9.9 · 使用说明",
       s_lines[TITLE_IDX])
 check("S2 除标题外正文完全未被改动",
       s_lines[:TITLE_IDX] + s_lines[TITLE_IDX + 1:] == lines[:TITLE_IDX] + lines[TITLE_IDX + 1:])

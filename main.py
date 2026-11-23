@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-微信视频号下载器 - 入口
+多平台视频下载器 - 入口
 ========================
 两种用法：
 
@@ -51,7 +51,7 @@ from sphdl.pipeline import Pipeline
 
 def banner():
     print("=" * 62)
-    print(f"  🎬 微信视频号下载器  sphdl v{__version__}")
+    print(f"  🎬 多平台视频下载器  sphdl v{__version__}")
     print("  嗅探 → 下载 → Isaac64 解密 → 保存")
     print("=" * 62)
 
@@ -556,7 +556,7 @@ def run_selftest_xiaoe(args) -> int:
 
 def main():
     ap = argparse.ArgumentParser(
-        description="微信视频号下载器（嗅探 + 下载 + Isaac64 解密）",
+        description="多平台视频下载器（嗅探 + 下载 + Isaac64 解密）",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__.split("参数：")[0],
     )

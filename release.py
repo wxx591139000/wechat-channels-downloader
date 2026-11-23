@@ -26,8 +26,8 @@ sphdl 发布脚本：自动升版本（三位语义化 X.Y.Z）→ 构建冻结�
      python release.py --max-records 2000       # 2000 条版
      python release.py --max-records 20000      # 至尊（2 万条）
      python release.py --all-editions           # 一次性构建上述 4 个版本
-     说明：输出 dist/vX.Y.Z/微信视频号下载器-<档位>/ 与
-           dist/微信视频号下载器-vX.Y.Z-<档位>-win64-portable.zip；
+     说明：输出 dist/vX.Y.Z/多平台视频下载器-<档位>/ 与
+           dist/多平台视频下载器-vX.Y.Z-<档位>-win64-portable.zip；
            预置版默认不自动提交/打 tag（加 --commit 可强制）。
 
   构建期：从仓库根 .license_secret 注入 sphdl/_lic_key.py（不入库，构建后自动清理）；
@@ -56,16 +56,16 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent          # sphdl/（git 仓库根）
 PKG = ROOT / "sphdl" / "__init__.py"            # 版本单一事实源
-SPEC = ROOT / "微信视频号下载器.spec"
+SPEC = ROOT / "多平台视频下载器.spec"
 CHANGELOG = ROOT / "CHANGELOG.md"
 DIST = ROOT / "dist"
 WORK = ROOT / "build_tmp_release"
-APP_DIR_NAME = "微信视频号下载器"
+APP_DIR_NAME = "多平台视频下载器"
 ZIP_PREFIX = f"{APP_DIR_NAME}-v"
 ZIP_SUFFIX = "-win64-portable.zip"
 
 # 分享 zip 白名单：只打包这些内容（其余一律不带，防本机数据泄漏）
-ZIP_INCLUDE = {"微信视频号下载器.exe", "_internal", "install-cert.bat",
+ZIP_INCLUDE = {"多平台视频下载器.exe", "_internal", "install-cert.bat",
                "使用说明.txt", "诊断-双击我.bat",
                # ★ v2.2.19：CA 证书手动安装 SOP（客户要求随包提供）
                "CA证书手动安装SOP.pdf"}
@@ -311,7 +311,7 @@ def build_frozen(v: tuple, force: bool, edition_sfx: str = "",
 
 
 def verify_frozen(out_dir: Path):
-    exe = out_dir / "微信视频号下载器.exe"
+    exe = out_dir / "多平台视频下载器.exe"
     log(f"🧪 冻结自检: {exe} --selftest-threaded")
     subprocess.run([str(exe), "--selftest-threaded"], timeout=90)
     logf = out_dir / "logs" / "sphdl.log"
@@ -387,7 +387,7 @@ _USAGE_BANNED = (
 
 def lint_usage_doc(text: str):
     """检查使用说明里是否混入非用户内容。返回 [(行号, 原因, 行内容)]。"""
-    _title_rx = re.compile(r"^微信视频号下载器\s+v\d+\.\d+\.\d+\s*·\s*使用说明$")
+    _title_rx = re.compile(r"^多平台视频下载器\s+v\d+\.\d+\.\d+\s*·\s*使用说明$")
     bad = []
     for i, line in enumerate(text.splitlines(), 1):
         if _title_rx.match(line.strip()):   # 标题行的版本号是本版号，正常
@@ -414,11 +414,11 @@ def stage_usage_instructions(out_dir: Path, v: tuple):
     src = cands[-1]
     text = src.read_text(encoding="utf-8")
     vstr = f"v{v[0]}.{v[1]}.{v[2]}"
-    text, n = re.subn(r"(?m)^(微信视频号下载器\s+)v\d+\.\d+\.\d+",
+    text, n = re.subn(r"(?m)^(多平台视频下载器\s+)v\d+\.\d+\.\d+",
                       rf"\g<1>{vstr}", text, count=1)
     if n == 0:
         log("  ⚠ 使用说明标题行未找到版本号占位（应为"
-            "「微信视频号下载器 vX.Y.Z · 使用说明」），版本号未更新")
+            "「多平台视频下载器 vX.Y.Z · 使用说明」），版本号未更新")
     _bad = lint_usage_doc(text)
     if _bad:
         log(f"  ⚠ 使用说明含 {_bad.__len__()} 处「非用户内容」（建议改掉）：")
@@ -615,7 +615,7 @@ def lic_label(n) -> str:
 
 def verify_license_in_frozen(out_dir: Path, expect: bool = True):
     """构建后验证：冻结包内授权密钥已注入（否则发出去的包所有授权码都无效）。"""
-    exe = out_dir / "微信视频号下载器.exe"
+    exe = out_dir / "多平台视频下载器.exe"
     log("🧪 授权自检: exe --selftest-license")
     r = subprocess.run([str(exe), "--selftest-license"], capture_output=True,
                        text=True, encoding="utf-8", errors="replace", timeout=120)
@@ -701,7 +701,7 @@ def commit_and_tag(v: tuple, note: str):
     #
     #   ⚠️ 这里**绝对不能用 `git add -A`**：
     #   `.gitignore` 里只有单层的 `dist/*`，它匹配不到
-    #   `dist/v3.2.0/微信视频号下载器/...` 这种二级路径，
+    #   `dist/v3.2.0/多平台视频下载器/...` 这种二级路径，
     #   -A 会把几百 MB 构建产物一起送进库（2026-10-16 已经翻过同样的车）。
     #   所以按「源码后缀白名单」逐个补，宁可多写几行。
     for _pat in ("sphdl/*.py", "tests/*.py", "docs/*.md", "*.md"):
@@ -731,7 +731,7 @@ def main():
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--dist-suffix", default="",
                     help="输出目录/包名后缀，如 '-b2' → dist/v2.0.19-b2/ 与 "
-                         "微信视频号下载器-v2.0.19-b2-win64-portable.zip。\n"
+                         "多平台视频下载器-v2.0.19-b2-win64-portable.zip。\n"
                          "用于同版本号重复构建时避开被锁住的旧目录"
                          "（Windows 上杀软/残留句柄常锁住 dist 里的文件）")
     ap.add_argument("--no-commit", action="store_true")
@@ -815,7 +815,7 @@ def main():
                 continue
             _t = _rd.read_text(encoding="utf-8", errors="replace")
             _found = re.findall(
-                r"微信视频号下载器-(v[\d.]+)[a-z0-9-]*\.zip", _t)
+                r"多平台视频下载器-(v[\d.]+)[a-z0-9-]*\.zip", _t)
             _old = sorted({v for v in _found if v != _ver})
             if _old:
                 _stale.append((_rd, _old))

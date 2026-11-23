@@ -6,9 +6,9 @@
 
 排查：
 ```
-dist/v2.2.2/微信视频号下载器/config.json   授权码 1 个（视频号）
-dist/v2.2.3/微信视频号下载器/config.json   授权码 2 个（视频号+公众号）
-dist/v2.2.4/微信视频号下载器/config.json   授权码 0 个   ← 新目录，空的
+dist/v2.2.2/多平台视频下载器/config.json   授权码 1 个（视频号）
+dist/v2.2.3/多平台视频下载器/config.json   授权码 2 个（视频号+公众号）
+dist/v2.2.4/多平台视频下载器/config.json   授权码 0 个   ← 新目录，空的
 ```
 
 根因：`BASE_DIR = exe 所在目录`（便携布局），
@@ -123,7 +123,7 @@ def _mtime(p: Path) -> float:
 def find_previous(fname: str, start: Path) -> Path:
     """在相邻的版本目录里找 fname，挑「授权码最多 → 最新」的那份。
 
-    目录形态（客户常见）：dist/<版本>/微信视频号下载器/config.json
+    目录形态（客户常见）：dist/<版本>/多平台视频下载器/config.json
     所以从 start 往上找 2 层，扫 ``*/fname`` 和 ``*/*/fname``。
     """
     start = start.resolve()

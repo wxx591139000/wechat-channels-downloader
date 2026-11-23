@@ -60,7 +60,7 @@ print("=" * 74)
 print("G4 正常文件不被误杀")
 print("=" * 74)
 must_allow = [
-    "微信视频号下载器.exe", "_internal/python311.dll",
+    "多平台视频下载器.exe", "_internal/python311.dll",
     "install-cert.bat", "使用说明.txt", "诊断-双击我.bat",
 ]
 for rel in must_allow:
@@ -123,14 +123,14 @@ try:
     fake_local = Path(tempfile.mkdtemp(prefix="gl_")) / "LocalAppData"
     fake_local.mkdir()
     os.environ["LOCALAPPDATA"] = str(fake_local)
-    d1 = Path(tempfile.mkdtemp()) / "dist" / "v2.2.6" / "微信视频号下载器"
+    d1 = Path(tempfile.mkdtemp()) / "dist" / "v2.2.6" / "多平台视频下载器"
     d1.mkdir(parents=True)
     userdata.app_dir = lambda: d1
     userdata.reset_for_tests()
     p1 = userdata.resolve("config.json")
 
     # 换到另一个版本目录
-    d2 = Path(tempfile.mkdtemp()) / "dist" / "v2.2.7" / "微信视频号下载器"
+    d2 = Path(tempfile.mkdtemp()) / "dist" / "v2.2.7" / "多平台视频下载器"
     d2.mkdir(parents=True)
     userdata.app_dir = lambda: d2
     userdata.reset_for_tests()

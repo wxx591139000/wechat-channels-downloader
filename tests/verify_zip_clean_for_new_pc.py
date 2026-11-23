@@ -117,7 +117,7 @@ ver_dir = sandbox / "dist" / "v9.9.9"
 ver_dir.mkdir(parents=True)
 with zipfile.ZipFile(ZIP) as z:
     z.extractall(ver_dir)
-app_dir = ver_dir / "微信视频号下载器"
+app_dir = ver_dir / "多平台视频下载器"
 files = sorted(p.name for p in app_dir.iterdir())
 print(f"  解压目录: {app_dir}")
 print(f"  顶层文件: {files}")
@@ -206,7 +206,7 @@ print()
 print("=" * 76)
 print("X6 相邻目录有旧 config 时：授权清空，设置继承")
 print("=" * 76)
-neighbor = sandbox / "dist" / "v9.9.8" / "微信视频号下载器"
+neighbor = sandbox / "dist" / "v9.9.8" / "多平台视频下载器"
 neighbor.mkdir(parents=True)
 (neighbor / "config.json").write_text(json.dumps({
     "license_codes": {"1": "SPHDL-FAKE-CODE-FOR-TEST"},

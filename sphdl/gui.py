@@ -2774,7 +2774,7 @@ class App:
         _ed_sfx = ""
         if self.cfg.locked_max_records is not None:
             _ed_sfx = "·" + config.label_of(self.cfg.locked_max_records)
-        self.root.title(f"微信视频号下载器  sphdl v{__version__}{_ed_sfx}")
+        self.root.title(f"多平台视频下载器  sphdl v{__version__}{_ed_sfx}")
         # ★ v3.1.3：窗口高度随屏幕自适应（下限 780 保持原样）。
         #   客户日常主要在「视频列表」里看清单，1080p 屏上多给 100px
         #   ≈ 多显示 4 行；小屏（如 768/840）仍按 780 开，不会顶到屏幕外。
@@ -5430,6 +5430,59 @@ class App:
         except Exception:
             pass
 
+    def _purge_wx_cache_async(self):
+        """后台清理微信 4.x（xwechat）的网页缓存（v3.4.13）。
+
+        ★ 为什么必须做：微信 4.2 的视频号窗口把页面 HTML/JS 写进
+          `%APPDATA%\\Tencent\\xwechat\\radium\\web\\profiles\\webview_*\\Cache`，
+          页面一旦缓存，**重开窗口/重启微信都从磁盘取，一个请求都不发**——
+          代理看不到 `channels.weixin.qq.com`，bridge 钩子没有地方注入，
+          客户看到的就是「有播放、有视频流、页面注入 0 次、捕获 0 个」
+          （2026-11-23 实测：155.7MB 缓存最后写入停在 10-30）。
+
+        只清 `Cache` / `Code Cache`（重命名为 .bak-时间戳，可回滚），
+        不碰登录态相关目录。清一次之后 v3.4.12 的 `no-store` 会让页面
+        不再被缓存 → 以后每次都走网络 → 一次清理即根治。
+
+        没有旧缓存时**一个字都不打**，避免正常用户被噪音打扰。
+        """
+        def _work():
+            try:
+                from . import wxwebcache
+                stale = [it for it in wxwebcache.scan() if it["stale"]]
+                if not stale:
+                    return
+                mb = sum(it["bytes"] for it in stale) / 1048576
+                self.push_log(
+                    "info",
+                    f"🧹 检测到视频号页面缓存 {mb:.0f}MB 已长时间未更新"
+                    "——页面会直接读磁盘、不发网络请求，钩子没地方挂，正在清理…")
+                res = wxwebcache.purge(stale)
+                if res["purged"]:
+                    self.push_log(
+                        "ok",
+                        f"🧹 已清理 {len(res['purged'])} 个缓存目录"
+                        f"（备份保留，可回滚）。视频号窗口会被关闭，"
+                        "请重新点开「视频号」播放视频 —— 这次页面会走网络，"
+                        "钩子能挂上，之后不会再复发")
+                if res["failed"]:
+                    self.push_log(
+                        "warn",
+                        "🧹 缓存没清干净（微信正在占用）："
+                        f"{res['failed'][0][1][:60]}。请完全退出微信，"
+                        "再点一次「启动嗅探」")
+            except Exception as e:                        # noqa: BLE001
+                try:
+                    self.push_log("dim", f"缓存清理跳过：{type(e).__name__}: {e}")
+                except Exception:
+                    pass
+
+        try:
+            import threading as _th
+            _th.Thread(target=_work, name="sphdl-wxcache", daemon=True).start()
+        except Exception:
+            pass
+
     def _apply_engine_state(self, running: bool):
         # ★ v2.2.23：嗅探启动 → 开启「抓不到」看门狗
         if running:
@@ -5444,6 +5497,10 @@ class App:
                 except Exception:
                     pass
                 self._start_capture_watchdog()
+                # ★ v3.4.13：清掉微信 4.x 的网页缓存（否则视频号页面从磁盘加载，
+                #   一个请求都不发 → 钩子无处可挂 → 客户「有播放但捕获 0 个」）。
+                #   后台线程做，绝不阻塞 UI（里面有 taskkill + 文件改名）。
+                self._purge_wx_cache_async()
             except Exception:
                 pass
         else:
@@ -5472,7 +5529,7 @@ class App:
                     "② 杀毒软件拦截\n"
                     "   把本程序加入白名单，或临时关闭杀软后重试\n\n"
                     "③ 残留进程\n"
-                    "   任务管理器里结束所有「微信视频号下载器」进程再重试\n\n"
+                    "   任务管理器里结束所有「多平台视频下载器」进程再重试\n\n"
                     "④ 首次解压被杀软扫描拖慢\n"
                     "   直接再点一次【启动嗅探】即可\n\n"
                     "如果都不行，请运行压缩包里的「诊断-双击我.bat」，\n"

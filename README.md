@@ -1,4 +1,4 @@
-# 微信视频号下载器 (sphdl)
+# 多平台视频下载器 (sphdl)
 
 一键下载微信「视频号」加密视频，并自动解密为可播放的 MP4（Windows 10/11）。
 
@@ -50,9 +50,9 @@
 
 ### 方式 A：免安装便携版（推荐，无需 Python 环境）
 
-1. 下载 `dist/微信视频号下载器-v3.4.12-win64-portable.zip`，解压到任意目录
+1. 下载 `dist/多平台视频下载器-v3.4.13-win64-portable.zip`，解压到任意目录
    （建议路径不含中文/空格，如 `D:\sphdl\`）
-2. 双击 `微信视频号下载器.exe`
+2. 双击 `多平台视频下载器.exe`
 3. 首次使用先装 CA 证书（见下节）
 4. 点「启动嗅探」→ 打开微信视频号播放视频 → 列表里选中要下的 → 「⬇ 下载选中」
 
@@ -198,7 +198,7 @@ CDN 对单连接限速（约 400KB 一掐 + 微信 UA 50-85KB/s），这是上�
 ## 目录结构
 
 ```
-├── 微信视频号下载器.exe 相关        dist/微信视频号下载器/   免安装便携版（zip 内）
+├── 多平台视频下载器.exe 相关        dist/多平台视频下载器/   免安装便携版（zip 内）
 ├── main.py                         入口（GUI/嗅探/手动/自检）
 ├── run.bat                         开发版启动器（自动建 venv）
 ├── install-cert.bat                证书安装辅助
@@ -213,15 +213,15 @@ CDN 对单连接限速（约 400KB 一掐 + 微信 UA 50-85KB/s），这是上�
 │   ├── proxy_manager.py            系统代理设置/恢复 + 证书检测
 │   └── ...
 ├── tests/                          离线/本地冒烟测试
-└── 微信视频号下载器.spec            PyInstaller 打包配置
+└── 多平台视频下载器.spec            PyInstaller 打包配置
 ```
 
 ## 重新打包（开发者）
 
 ```bat
 .venv\Scripts\pip install pyinstaller
-.venv\Scripts\pyinstaller --noconfirm --clean 微信视频号下载器.spec
-:: 产物: dist\微信视频号下载器\  （exe + _internal + install-cert.bat）
+.venv\Scripts\pyinstaller --noconfirm --clean 多平台视频下载器.spec
+:: 产物: dist\多平台视频下载器\  （exe + _internal + install-cert.bat）
 ```
 
 ## 发布（自动升版本 + 分享版）
@@ -240,10 +240,11 @@ CDN 对单连接限速（约 400KB 一掐 + 微信 UA 50-85KB/s），这是上�
 
 ## 版本
 
-当前版本：**v3.4.12**
+当前版本：**v3.4.13**
 
 | 版本 | 日期 | 变更 |
 |---|---|---|
+| **v3.4.13** | 2026-11-23 | **修「页面压根不发请求」——比 304 更彻底的一层**（用户 11-23 22:00 现场：缓存清掉前，`channels.weixin.qq.com` 在代理里 **0 次**、`res.wx.qq.com` **0 次**，但视频在播、`finder_videoCache_*` 在同步更新）。微信 4.2 把视频号页面缓存在磁盘 `%APPDATA%\Tencent\xwechat\radium\web\profiles\webview_<hash>\Cache`（实测 155.7MB / 223 文件，**最后写入 10-30 15:16，之后 24 天没写过**），重开窗口甚至重启微信都只是把旧窗口恢复回来、从磁盘读页面 —— **连条件请求都不发，304 那条修法够不着**。修：新增 `sphdl/wxwebcache.py`，启动嗅探时后台扫描，只在「缓存 ≥5MB 且 6 小时没写入」时把 `Cache`/`Code Cache` 重命名为 `.bak-<日期>`（可回滚、只留最新 2 份），并只杀 `WeChatAppEx.exe` 渲染进程（不动主进程、不动聊天记录、不碰 `Local Storage`/`IndexedDB`/`Network` 登录态）；清完日志明确提示「视频号窗口会被关闭，请重新打开」。配合 v3.4.12 的 `no-store`，清一次即根治、不再复发。**同时更名**：窗口标题/exe/zip/spec/使用说明标题 全部 `微信视频号下载器` → `多平台视频下载器`（内部包名 `sphdl` 不变，客户配置与授权码不受影响）。新增 `verify_v3413_wxcache.py`(22) |
 | **v3.4.12** | 2026-11-23 | **修「换了新版本反而抓不到」——注入 0 次不是钩子代码坏了，是页面返回 304 没有 body**（用户 11-23 本机：v3.4.10 能抓、v3.4.11 抓不到；日志「连接×35/隧道×35、finder.video.qq.com 24 次、页面注入 0 次、捕获 0 个」）。视频号窗口是 webview，重开同一页会发 `If-None-Match` 条件请求，服务器回 **304**（`Content-Length: 0`）——而注入点开头就是 `if resp.status_code not in (200, 206): return`，304 被挡在门外，**没有 body 就没有可改写的 HTML**，钩子无处可挂；但视频流照样走代理，于是「有流量有播放、注入 0、捕获 0」与「页面没打开」表现一致。真机对照：同一 URL 直连带 ETag → 304；经本工具代理 → 200 / 10982B / 页面含 `__sphdl_hooked`。修：①`request()` 对 `BRIDGE_HOOK_HOSTS` 的 GET 剥掉 `If-None-Match`/`If-Modified-Since`/`If-Range`，强制服务器回 200（救机器上已存旧缓存的第一次）；②`responseheaders()` 给视频号 HTML 加 `Cache-Control: no-store` 并删 `ETag`/`Last-Modified`/`Expires`（否则下次又 304、问题周期性复发），同时把该页面从流式改回全缓冲（流式时 `if streaming: return` 也会跳过注入）；③诊断留痕：新增 `stat_bridge_html`/`stat_bridge_refresh`（每轮清零、`sniff_diagnostics` 暴露），非 200 的 HTML 直接 warn，看门狗新增第四类 `kind=nocache`（page>0 且 injected==0 且 bridge_html==0 → 页面来自缓存，文案改为「关窗口重开」且**隐藏「帮我退出微信」按钮**，因为缓存在磁盘上、退微信没用）；④修掉一个谎报：`_hook_watchdog` 里 `bridge_age` 从未收到时是 1e9 → **一有流就报「90 秒以上没有钩子」**（用户日志启动 17 秒就报），改为「流持续 90 秒仍无钩子才报」。新增 `verify_v3412_bridge_cache.py`(19，含真机 304 vs 200 对照) |
 | **v3.4.11** | 2026-11-16 | **修「代理自检通过、视频号还是打不开」**（客户 11-16 换 v3.4.10 后仍失败）：日志里 `代理自检通过（HTTP 200 / **11294ms**）` 与 `没有任何流量经过代理` 同时成立，工具据此判定「微信没走代理」劝客户完全退出微信重开——三次无效。真相是微信**连上了**代理，但每条请求卡在连上游（IPv6 劣化）**11.3 秒**才超时，播放器早已放弃。两处口径错：①`proxy_selftest` 只判通/不通，把 11294ms 当装饰字符串（正常 100~600ms）；②「零流量」统计只数**下游产出**（206 流 / 页面注入 / 捕获），卡住的 CONNECT 三条都不计 → 「连上了但全卡住」被写成「没连」。修：①新增**连接级统计** `client_connected`/`http_connect` + CONNECT 域名榜 + 慢流计时（`request` 打 t0，`response`/`error` 算差值，>3000ms 计入）+ 上游失败计数，`reset_sniff_stats()` 每轮清零；心跳行加「连接×N/隧道×M」。②自检三档 `fast/slow/fail`（阈值 3000ms）：判 `slow` 时后台**自动**跑 `diagnose_weixin_v6()`（微信域名 IPv6/IPv4 全链路对比）→ 强制改走 IPv4 → **重测一次**，日志给「前 → 后」毫秒数与结论；改后仍慢则明说「不是 IPv6 的问题」并指向热点/VPN/IT 限速。③IPv6 判据从「TCP 通不通」升级为「全链路（TCP+TLS+首字节）且与 IPv4 对比」，新增 `judge_v6` 的 `slow` 档（TCP 通但 11294ms 不再被当成正常）。④60 秒告警按隧道数分支：隧道>0 时文案改为「代理收到了微信的连接但一条都没走通」，并**明确不再引导客户重启微信**。新增 `verify_v3411_slowlink.py`(75) / `verify_v3411_live_conn.py`(7，真起 mitmproxy 验证钩子真触发) |
 | **v3.4.10** | 2026-11-16 | **修「设了代理却零流量」+ 绿泡泡清单可靠性**。① `ProxyManager` 只写 `ProxyEnable`/`ProxyServer`，**从不处理 PAC(AutoConfigURL) 与 WPAD(AutoDetect)** —— Windows 里这两者优先级更高，客户机器上残留一个 PAC（Clash 的 PAC 模式/公司组策略脚本/旧 VPN）就会让系统完全无视我们写的端口：日志显示「系统代理已设为 127.0.0.1:8899」「证书 installed」「代理已监听」，但代理里**零流量**，视频号报「暂无法观看此视频，可尝试切换网络或检查是否配置代理」（客户 11-16 日志，6 次嗅探 15 分钟全零流量）。现改为接管时备份并临时摘掉 PAC/WPAD、停止时原样还原，快照文件也带上这两项（崩溃后「恢复网络代理」同样能还原）。② 新增 `proxy_selftest()`：启动嗅探后后台经本机代理真发一次请求，日志直出「代理自检通过/失败」，把「代理坏了」与「微信没走代理」分开，客服不用再猜。③ 60 秒零流量告警首行改为自检结论。④ 绿泡泡：`on_miniapp` 回调原来排在日志/计数之后、整段套 `except: pass` —— 任何一步抛异常就会「文件存好但清单没这条」；现回调紧跟改名；幂等判定改「本次会话已存集合+文件非空」（旧 `size>1024` 对小体文件失效，重复请求会重复入清单）。⑤ IPv6 半通加固：`netfix` 除公共 IPv6 外再探 `channels/mp.weixin/finder.video.qq.com` 的 IPv6 连通性，任一不通即强制 IPv4（旧逻辑只看公共 IPv6，漏判「公网通、腾讯不通」）。新增 `verify_miniapp_e2e_v3410.py`(44) / `verify_v3410_netfix.py`(14) / `verify_v3410_proxy_pac.py`(27) |
