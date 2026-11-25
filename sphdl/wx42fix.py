@@ -171,8 +171,18 @@ def status() -> dict:
         {"applies": True,            # 这台机器上存在该开关（微信 4.x）
          "needed": True,             # 需要改（有文件是 true）
          "liteapp": True,            # 当前是 liteapp 渲染（就会抓不到）
+         "mode": "liteapp",          # 三态：unsupported / web / liteapp
          "configs": [ {path, flag, backup, mtime} ... ],
          "note": "..."}              # 给人看的一句话
+
+    `mode` 是给界面用的（v3.4.21）：一个字段说清「这台机器处在哪种情况」，
+    免得界面对 `applies` / `liteapp` 两个布尔自行组合出错误结论。
+
+    | mode | 含义 | 要不要改配置 |
+    |---|---|---|
+    | `unsupported` | 找不到 4.x 开关：旧版微信（3.x/4.0/4.1）或微信装在别处；视频号走网页渲染 | **不用**，原生链路直接抓 |
+    | `web` | 4.2 但已是网页渲染（handleFinder=false） | 已就绪 |
+    | `liteapp` | 4.2 且小程序渲染（handleFinder=true） | 需要（先试自动注入，不行再关开关） |
     """
     configs = find_configs()
     items = []
@@ -190,18 +200,23 @@ def status() -> dict:
     applies = bool(items)
     liteapp = any(it["flag"] for it in items)
     if not applies:
+        mode = "unsupported"
         note = ("没找到微信 4.x 的视频号渲染开关："
-                "这台机器不是 4.2，或微信装在别处 —— 不需要处理。")
+                "这台机器不是 4.2（旧版微信视频号走网页渲染，本工具直接支持，"
+                "不需要任何处理），或微信装在别处。")
     elif liteapp:
+        mode = "liteapp"
         note = (f"视频号当前由 liteapp 本地渲染（{len(items)} 处配置 "
                 f"handleFinder=true）—— 页面不走网络，抓不到解码钥匙。")
     else:
+        mode = "web"
         note = ("视频号已是网页渲染（handleFinder=false）—— "
                 "重启微信后重新打开视频号即可正常抓取。")
     return {
         "applies": applies,
         "needed": liteapp,
         "liteapp": liteapp,
+        "mode": mode,
         "configs": items,
         "note": note,
     }

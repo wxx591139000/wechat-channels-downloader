@@ -168,13 +168,9 @@ GUIDE_TEXT = """\
 下完到下载目录取 MP4；用完点「■ 停止嗅探」自动恢复网络代理。
 抓不到？看文末【抓不到视频怎么查】。微信 4.2 用户先看下面这条 ↓
 
-⚠ 微信 4.2 用户必看：视频号改成了「小程序本地渲染」，页面不走网络。
-   工具现在有**两条路**，先试第一条，不用改微信任何设置：
-   ① 自动：直接「启动嗅探」→ 正常进视频号播放。
-      日志里出现「🛰️ LiteApp 钩子已就绪」就说明这条路通了。
-   ② 兜底：若播放了还是没有记录，点「❓ 用户使用说明」窗口左下角的
-      【🔧 微信 4.2 兼容】→「关闭小程序渲染」→ 按提示重启微信，
-      再重新打开视频号播放（改前自动备份，可一键还原）。
+【新版、旧版微信都支持】工具自动识别，不用你选。
+   万一播放了列表还是空的：点本窗口左下角【🔧 微信 4.2 兼容】
+   → 按提示重启微信，再进视频号播放（改前自动备份，随时可还原）。
 
 ════════ 详细说明 ════════
 【快速上手 · 约 2 分钟】
@@ -192,7 +188,7 @@ GUIDE_TEXT = """\
 【小技巧】
 · 鼠标悬停任意按钮/开关 2 秒，会弹出该控件的用法与注意点说明
 · 「🎯 自然捕获」= 只捕获当前播放的视频+随后几条，不会整页入库
-· 「列表上限」= 视频清单容量档位（v2.0.17，由发布方授权管控）：
+· 「列表上限」= 视频清单容量档位（由发布方授权管控）：
   · 档位共 4 档：轻量（500 条）/ 标准（1000 条）/ 旗舰（2000 条）/
     至尊（2 万条）；当前档位显示在按钮左侧
   · **列表填满档位后不再加载后续视频**（不会顶掉已有记录），日志提示「列表已满」
@@ -254,15 +250,12 @@ GUIDE_TEXT = """\
    不是最小化），再点微信「发现 → 视频号」重新打开，然后播放
 2) 还不行：点【■ 停止嗅探】→【▶ 启动嗅探】，再重新打开视频号播放
 3) 仍不行：看日志最后几行 —— 工具会直接写出原因
-   （证书没生效 / 页面没重新加载 / 微信 4.2 换了渲染方式）
+   （证书没生效 / 页面没重新加载 / 微信 4.2 换了显示方式）
 
-微信 4.2 专项（目前最常见的原因）：
-· 4.2 起视频号改成「小程序（liteapp）本地包」渲染，界面不再从网络下载，
-  一个 HTML 都抓不到 —— 这不是设置问题，也不是证书问题。
-· 修法：本窗口左下角【🔧 微信 4.2 兼容】→「关闭小程序渲染」
-  → 按提示重启微信 → 重新打开视频号播放，即可正常下载。
-· 它改的是微信的 engineConfig.json（featureSwitch.handleFinder = false），
-  改前自动备份为 engineConfig.json.sphdl-bak；想还原点【还原为微信默认】。
+微信 4.2 抓不到（不是设置问题，也不是证书问题）：
+· 4.2 换了视频号的显示方式，工具默认抓不到 —— 这是版本差异，不是软件坏了。
+· 点本窗口左下角【🔧 微信 4.2 兼容】→ 按提示退出并重开微信
+  → 再进视频号播放即可；想恢复原样点「还原为微信默认」。
 · 直播不在本功能范围内（视频号直播请用录屏工具）。
 
 """
@@ -5502,14 +5495,11 @@ class App:
                    "  · 手机上看视频号抓不到（流量不经过电脑）\n"
                    "  · 公众号文章里的视频不等于视频号视频（那是另一个功能）\n\n")
         elif kind == "native":
-            head = "⚠ 微信 4.2 把视频号换成了「小程序渲染」，页面不走网络了"
-            why = ("视频流**确实走了代理**（所以能看出你在播视频），但解不了：\n"
-                   "  · 4.2 起视频号的界面是 liteapp（半屏小程序）**本地包**渲染，\n"
-                   "    channels.weixin.qq.com 只剩接口上报，不再返回页面 HTML\n"
-                   "  · 没有 HTML → 钩子挂不上 → 拿不到 object_desc 里的 decode_key\n"
-                   "  · 视频流本身是**加密分片**，没有钥匙保存下来也放不了\n\n"
-                   "好消息：微信留了这个开关，关掉就回落成**网页渲染**，\n"
-                   "本工具的注入链路立刻恢复（已实测可下载+解密，见下）。\n\n")
+            head = "⚠ 微信 4.2 换了视频号的显示方式，工具抓不到"
+            why = ("视频是能看出你在播的，但抓不下来 —— 因为 4.2 起视频号\n"
+                   "不再用网页方式显示。\n\n"
+                   "这不是设置问题，也不是证书问题，不用重装、不用换网络。\n"
+                   "下面这个按钮能切回网页方式，切完就能正常下载（已实测）。\n\n")
         elif kind == "nocache":
             head = "⚠ 视频号页面没有重新加载，钩子挂不上"
             why = ("视频号页面确实在活动，但它没有重新从网络加载 —— 我们改不到"
@@ -5550,17 +5540,11 @@ class App:
                      "说明：以上都做了还抓不到，请把「本次命中的微信域名」"
                      "连同日志一起发给客服。")
         elif kind == "native":
-            _todo = ("这不是设置问题，是微信 4.2 改了视频号的渲染方式。\n\n"
-                     "点下面【一键兼容 4.2】，它会：\n"
-                     "  · 找到微信的 engineConfig.json，把\n"
-                     "    featureSwitch.handleFinder 改成 false（关掉小程序渲染）\n"
-                     "  · 改之前自动备份为 engineConfig.json.sphdl-bak\n"
-                     "  · 只动这一个布尔值，其余配置一个字节都不碰\n\n"
-                     "然后**完全退出微信再重新登录**（托盘右键 → 退出），\n"
-                     "重新打开视频号播放 —— 页面会走网络，钩子能挂上，\n"
-                     "下载 + 解密都正常。\n\n"
-                     "想还原：点【还原为微信默认】，或把同目录下的\n"
-                     "engineConfig.json.sphdl-bak 改名回 engineConfig.json。\n\n"
+            _todo = ("点下面【一键兼容 4.2】→ 按提示**完全退出微信再重新登录**\n"
+                     "（托盘图标右键 → 退出）→ 重新打开视频号播放，即可正常下载。\n\n"
+                     "它会自动做两件事：\n"
+                     "  · 把视频号切回网页方式（只改这一项，其余设置不碰）\n"
+                     "  · 改之前自动备份，随时能点【还原为微信默认】恢复原样\n\n"
                      "说明：桌面版 4.2 的「转发」菜单里**没有**「复制链接」"
                      "（只有 转发给朋友 / 分享到朋友圈 / 收藏），别再去找它。")
         elif kind == "nocache":
@@ -5815,14 +5799,25 @@ class App:
         body = tk.Frame(win, bg="#ffffff")
         body.pack(fill="both", expand=True, padx=22, pady=(14, 6))
 
-        state_txt = ("当前：**小程序（liteapp）本地渲染** —— 页面不走网络，"
-                     "抓不到解码钥匙，需要点下面的按钮切换。"
-                     if st["liteapp"] else
-                     "当前：**网页渲染** —— 页面会走网络，钩子能挂上，可以正常抓取。")
+        # ★ v3.4.21：三态（unsupported / web / liteapp）。
+        #   以前只看 liteapp 布尔：旧版微信恰好落在"网页渲染"分支，文案不算错，
+        #   但下面两个 4.2 专属按钮照旧摆着，点下去只弹"没找到开关"。
+        _mode = st.get("mode") or ("liteapp" if st["liteapp"] else "web")
+        if _mode == "unsupported":
+            state_txt = ("当前：**不用处理** —— 工具会自动适配你的微信版本，"
+                         "直接用就行。")
+            _state_fg = "#1f883d"
+        elif _mode == "liteapp":
+            state_txt = ("当前：**小程序渲染** —— 工具抓不到，"
+                         "点下面的按钮切回网页方式。")
+            _state_fg = "#cf222e"
+        else:
+            state_txt = ("当前：**网页方式** —— 可以正常抓取，"
+                         "不需要再做什么。")
+            _state_fg = "#1f883d"
         # 这里整行就是粗体字体，`**` 只是历史写法；Lbl() 会自动去掉标记。
         Lbl(body, text=state_txt,
-                 bg="#ffffff",
-                 fg="#cf222e" if st["liteapp"] else "#1f883d",
+                 bg="#ffffff", fg=_state_fg,
                  font=("Microsoft YaHei UI", 12, "bold"),
                  wraplength=560, justify="left", anchor="w").pack(fill="x")
 
@@ -5844,18 +5839,28 @@ class App:
                      wraplength=560, justify="left", anchor="w"
                      ).pack(fill="x")
 
-        info = (
-            "原理：4.2 起微信把视频号界面做成本地小程序包渲染，"
-            "channels.weixin.qq.com 只剩接口上报、不再返回页面 HTML；"
-            "本工具靠改写页面 HTML 注入钩子，所以钩子没有挂载点。\n\n"
-            "【关闭小程序渲染】只改 featureSwitch.handleFinder 这一个布尔值"
-            "（其余配置一个字节都不动），改前自动备份为 .sphdl-bak。\n"
-            "改完**必须完全退出微信再重新登录**才生效。\n\n"
-            "【还原为微信默认】把备份改名回去，视频号回到小程序渲染。\n\n"
-            "注意：这个配置文件在**带版本号的包目录**下，微信升级后可能重新下发"
-            "（开关又变回 true）。本工具每次点「启动嗅探」都会自动复查，"
-            "发现被改回去会在日志里提示，你再点一次本按钮即可。"
-        )
+        if _mode == "unsupported":
+            info = (
+                "这一步你不用做任何事。\n\n"
+                "工具已经自动适配了你机器上的微信，正常点「启动嗅探」"
+                "→ 打开视频号播放即可。\n\n"
+                "如果确实抓不到视频，回到「用户使用说明」文末"
+                "【抓不到视频怎么查】，按顺序做一遍即可。"
+            )
+        elif _mode == "liteapp":
+            info = (
+                "微信 4.2 换了视频号的显示方式，工具默认抓不到。\n\n"
+                "点【关闭小程序渲染】→ 按提示完全退出微信（托盘也要退）\n"
+                "→ 重新登录 → 再进视频号播放。改前会自动备份，随时可还原。\n\n"
+                "微信升级后可能把这个设置改回去；每次点「启动嗅探」，"
+                "本工具都会自动检查，发现被改回会在日志里提示你。"
+            )
+        else:
+            info = (
+                "你的微信现在是网页方式，工具可以正常抓取，不需要再改什么。\n\n"
+                "【还原为微信默认】只在曾经改过、想把微信恢复原样时才用 —— "
+                "还原后工具将抓不到视频。"
+            )
         txt = tk.Text(body, height=11, width=62, wrap="word",
                       bg="#f6f8fa", fg="#1f2328", relief="flat",
                       font=("Microsoft YaHei UI", 10), cursor="arrow")
@@ -5880,17 +5885,20 @@ class App:
             win.destroy()
             self._wx42_revert(parent=None)
 
-        tk.Button(btns, text="关闭小程序渲染（切回网页，需重启微信）",
-                  command=_do_apply,
-                  bg="#1f883d", fg="#ffffff", relief="flat",
-                  font=("Microsoft YaHei UI", 11, "bold"),
-                  activebackground="#1a7f37", activeforeground="#ffffff",
-                  cursor="hand2", padx=14, pady=8).pack(side="left")
-        tk.Button(btns, text="还原为微信默认", command=_do_revert,
-                  bg="#f0f2f4", fg="#1f2328", relief="flat",
-                  font=("Microsoft YaHei UI", 10),
-                  activebackground="#e2e5e9", cursor="hand2",
-                  padx=12, pady=8).pack(side="left", padx=(8, 0))
+        _has_bak = any(c.get("backup") for c in st["configs"])
+        if _mode == "liteapp":
+            tk.Button(btns, text="关闭小程序渲染（切回网页，需重启微信）",
+                      command=_do_apply,
+                      bg="#1f883d", fg="#ffffff", relief="flat",
+                      font=("Microsoft YaHei UI", 11, "bold"),
+                      activebackground="#1a7f37", activeforeground="#ffffff",
+                      cursor="hand2", padx=14, pady=8).pack(side="left")
+        if _mode != "unsupported" and _has_bak:
+            tk.Button(btns, text="还原为微信默认", command=_do_revert,
+                      bg="#f0f2f4", fg="#1f2328", relief="flat",
+                      font=("Microsoft YaHei UI", 10),
+                      activebackground="#e2e5e9", cursor="hand2",
+                      padx=12, pady=8).pack(side="left", padx=(8, 0))
         tk.Button(btns, text="关闭", command=win.destroy,
                   bg="#f0f2f4", fg="#1f2328", relief="flat",
                   font=("Microsoft YaHei UI", 10),

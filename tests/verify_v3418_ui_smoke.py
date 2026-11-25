@@ -105,10 +105,14 @@ def main():
         w1 = shim._capture_fail_win
         check("A1 弹窗已创建", w1 is not None and w1.winfo_exists())
         t1 = collect_text(w1) if w1 else ""
-        check("A2 标题写明是 4.2 小程序渲染", "小程序渲染" in t1)
+        check("A2 标题点明是微信 4.2 换了显示方式",
+              ("4.2" in t1) and ("换了视频号" in t1), "")
         check("A3 给出【一键兼容 4.2】按钮", "一键兼容 4.2" in t1)
-        check("A4 说明了改哪个字段", "handleFinder" in t1)
-        check("A5 说明会自动备份", "sphdl-bak" in t1)
+        # ★ v3.4.21：文案改成用户向 —— 弹窗里不该再出现字段名/文件名。
+        check("A4 不写实现细节（无 handleFinder / engineConfig / sphdl-bak）",
+              not any(w in t1 for w in ("handleFinder", "engineConfig",
+                                        "sphdl-bak")), "")
+        check("A5 说明会自动备份、可还原", "备份" in t1 and "还原" in t1)
         check("A6 提醒必须退出微信重登", "退出微信" in t1)
         check("A7 还原按钮名与实际按钮一致（还原为微信默认）",
               "还原为微信默认" in t1 and "还原 4.2 兼容设置" not in t1)
@@ -122,13 +126,28 @@ def main():
         w2 = shim._wx42_win
         check("B1 窗口已创建", w2 is not None and w2.winfo_exists())
         t2 = collect_text(w2) if w2 else ""
-        check("B2 有「关闭小程序渲染」主按钮", "关闭小程序渲染" in t2)
-        check("B3 有「还原为微信默认」按钮", "还原为微信默认" in t2)
-        check("B4 当前状态有明确结论（网页渲染 / liteapp 渲染）",
-              ("网页渲染" in t2) or ("liteapp" in t2), "")
-        check("B5 告知升级后会重新下发、本工具会复查",
-              "重新下发" in t2 and "复查" in t2)
-        check("B6 备份后缀写在界面上", ".sphdl-bak" in t2)
+        # ★ v3.4.21：按钮随状态变化（旧版微信不该看到 4.2 专属操作）
+        from sphdl import wx42fix as _W
+        _st = _W.status()
+        _mode = _st.get("mode")
+        _has_bak = any(c.get("backup") for c in _st["configs"])
+        check("B2 主按钮只在需要时出现（liteapp 才有「关闭小程序渲染」）",
+              ("关闭小程序渲染" in t2) == (_mode == "liteapp"), f"mode={_mode}")
+        check("B3「还原」按钮只在有备份时出现",
+              ("还原为微信默认" in t2) == _has_bak, f"has_bak={_has_bak}")
+        check("B4 状态结论明确（旧版 / 网页 / 小程序 三选一）",
+              any(k in t2 for k in ("旧版微信", "网页方式", "小程序渲染")), "")
+        # 这两条只在"需要处理"的状态下才有意义；网页/旧版状态不该啰嗦
+        if _mode == "liteapp":
+            check("B5 liteapp：告知升级后可能被改回去、且会自动检查",
+                  ("改回去" in t2 or "重新下发" in t2)
+                  and ("检查" in t2 or "复查" in t2), "")
+            check("B6 liteapp：说明改前会自动备份", "自动备份" in t2, "")
+        else:
+            check("B5 无需处理的状态下不多给操作指引",
+                  "关闭小程序渲染" not in t2, f"mode={_mode}")
+            check("B6 无需处理的状态下给出明确结论",
+                  ("不需要" in t2 or "不用做" in t2), f"mode={_mode}")
         if w2:
             w2.destroy()
 

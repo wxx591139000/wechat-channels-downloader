@@ -231,8 +231,12 @@ def main():
     print("\n== D. 文案守卫：不能把「回退 4.1」当唯一出路 ==")
     gs = (ROOT / "sphdl" / "gui.py").read_text(encoding="utf-8")
     check("D1 native 弹窗给出【一键兼容 4.2】", "一键兼容 4.2" in gs, "")
-    check("D2 说明里点明 engineConfig.json", "engineConfig.json" in gs, "")
-    check("D3 说明里点明备份后缀 .sphdl-bak", ".sphdl-bak" in gs, "")
+    # ★ v3.4.21 反转：这两条原先是"必须点明文件名"，现在按用户向原则
+    #   改成"不许出现"—— 客户不需要知道改的是哪个 json、备份叫什么后缀。
+    check("D2 用户可见文案不写 engineConfig 文件名",
+          "engineConfig.json" not in gs, "")
+    check("D3 用户可见文案不写 .sphdl-bak 后缀",
+          ".sphdl-bak" not in gs, "")
     check("D4 说清「必须重启微信」", "重启微信" in gs, "")
     check("D5 不再写「唯一可行的是回退 4.1」",
           "唯一可行的路" not in gs, "")
@@ -330,8 +334,9 @@ def main():
           _plain != -1 and _force > _plain, f"plain={_plain} force={_force}")
     check("G6 进程探测按 GBK 解码（中文 Windows 不会静默变 False）",
           "_proc_alive" in gs and 'decode("gbk"' in gs, "")
-    check("G7 对话框提示「微信升级后会重新下发配置」",
-          "重新下发" in gs, "")
+    check("G7 告知「升级后可能被改回去」且会自动检查",
+          ("改回去" in gs or "重新下发" in gs)
+          and ("检查" in gs or "复查" in gs), "")
     check("G8 多份配置会一并处理并告知用户", "处配置" in gs, "")
 
     bad = [n for n, ok, _ in RESULTS if not ok]
