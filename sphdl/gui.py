@@ -4700,43 +4700,72 @@ class App:
 
     # ────────── 批量拉取的滚轮兜底（v2.7.2）──────────
     def _start_batch_wheel_fallback(self):
-        """批量拉取期间，若页面内 JS 滚动长时间没进展，就用滚轮兜底。
+        """批量拉取期间的滚轮翻页（页面脚本不可用时的唯一推进手段）。
 
-        ★ 为什么需要（2026-10-29）：
-          批量拉取的滚动靠**页面内 JS**（`el.scrollTop = scrollHeight`）。
-          短视频流用这套很稳，但**直播回放列表是另一种布局**
-          （卡片式/可能是嵌套滚动容器），JS 可能找不到正确的滚动元素 → 不翻页。
-          实测客户手动滚轮能让回放列表动，所以加一路滚轮兜底。
+        ★ 为什么必须有（2026-10-29）
+          批量翻页原本靠页面内 JS（`el.scrollTop = scrollHeight`）。
+          微信 4.2 把视频号改成原生渲染后，页面没有可注入的 HTML
+          （心跳里「页面注入 0 次」「批量 无」），JS 翻页器根本不运行 ——
+          此时滚轮兜底不是"补充"，而是唯一能让列表往下走的机制。
 
-        ★ 为什么不抢焦点：
-          只用 PostMessage(WM_MOUSEWHEEL) 直接投递给窗口，
-          **不调 SetForegroundWindow / 不移动光标** ——
-          客户明确要求「翻动时不要自动把回放窗口顶到最前」。
+        ★ v3.4.22 修三个真问题（客户实测「点了 1 分钟才翻」「翻着又停了」）
+
+          ① 崩：`_stop_batch_wheel_fallback()` 会把 `self._bw_stop` 置 None，
+             而循环每轮都读 `self._bw_stop.is_set()` →
+             `AttributeError: 'NoneType' object has no attribute 'is_set'`
+             （实测日志 22:36:58）。线程一死翻页永久停止，界面却仍是
+             「停止批量」，客户只看到"不动了"。
+             → 线程内持有局部 Event，`self._bw_stop` 只作对外开关。
+
+          ② 慢：原来第一次滚动要求「连续 12 秒没有新捕获」。批量一开就把
+             整屏几十条列表数据入库，捕获一直在涨 → 计时被反复刷新 →
+             拖到 1 分钟才滚第一下。
+             → 开启后立刻按固定节拍滚（3 秒预热 + 4 秒一拍），
+             捕获多少与翻页节拍无关。
+
+          ③ 误判到底：判"还滚得动吗"读 `addon.scroll_height`，而它只由
+             页面内 JS 轮询上报。4.2 原生渲染下恒为 0 →
+             `pos_after != pos_before` 永远为假 → 8 轮（约 40 秒）就
+             「判定已拉到底，自动停止」。这就是"翻着又停了"。
+             → 有 JS 信号时仍按高度判（准）；没有时改按"连续多久没有新增"
+             判，耐心放大到 60 秒，措辞不武断。
+
+        ★ 为什么不抢焦点
+          只用 PostMessage(WM_MOUSEWHEEL) 投递给窗口，不 SetForegroundWindow、
+          不移动光标 —— 客户要求「翻动时不要把回放窗口顶到最前」。
         """
         if getattr(self, "_bw_stop", None) is not None:
             return
         import threading as _th
-        self._bw_stop = _th.Event()
+        stop_ev = _th.Event()        # ★ 局部持有：线程只看它，永不为 None
+        self._bw_stop = stop_ev
+
+        # 参数可被实例属性覆盖 —— 单测要把它压到毫秒级，生产用默认值。
+        WARMUP = float(getattr(self, "_bw_warmup", 3.0))    # 稳定 3 秒即翻第一屏
+        TICK = float(getattr(self, "_bw_tick", 4.0))        # 之后每拍（与捕获无关）
+        SETTLE = float(getattr(self, "_bw_settle", 0.8))    # 滚后等页面响应
+        IDLE_JS = int(getattr(self, "_bw_idle_js", 8))      # 有高度信号：8 轮不变→到底
+        IDLE_NOJS_ROUNDS = int(getattr(self, "_bw_idle_nojs", 15))  # 无信号：约 60 秒
 
         def _loop():
-            last_count = -1
-            last_change = time.time()
-            idle_rounds = 0          # 连续多少次「页面高度不变」
-            MAX_IDLE_ROUNDS = 8      # 8 次 × ~13 秒 ≈ 100 秒高度不变 → 才判到底
-            # ★ v2.7.4：从 5 提到 8。实测 5 次太激进 ——
-            #   回放列表的分页是「滚到接近底部才加载」，单发滚轮推进慢，
-            #   5 次（60 秒）可能还没滚到触发点就被判到底（客户 118 条即被误停）。
-            grew_at_least_once = False
-            while not self._bw_stop.is_set():
-                self._bw_stop.wait(4.0)
-                if self._bw_stop.is_set():
-                    break
-                try:
+            last_count = self.addon.capture_count
+            last_grow = time.time()
+            idle_rounds = 0
+            js_alive = False
+            warned_nojs = False
+            grew_once = False
+            first_tick = True
+            ticks = 0
+            try:
+                while not stop_ev.is_set():
+                    # ② 固定节拍：第一拍只等 3 秒，之后恒定 4 秒
+                    stop_ev.wait(WARMUP if first_tick else TICK)
+                    first_tick = False
+                    if stop_ev.is_set():
+                        break
                     if not getattr(self.addon, "batch_mode", False):
                         break
-                    # ★ v2.7.5：页面 JS 已经判定到底 → 兜底立刻收手。
-                    #   实测 v2.7.4 出现「JS 18:43:47 判完，兜底又白滚 11 次
-                    #   到 18:44:37」的重复劳动，也是卡顿来源之一。
+                    # 页面 JS 已判到底 → 兜底立刻收手（v2.7.5）
                     if getattr(self.addon, "batch_done_at", 0):
                         self.push_log(
                             "ok",
@@ -4744,20 +4773,30 @@ class App:
                             f"（本次共抓 {getattr(self.addon, 'batch_count', 0)} 条），"
                             "兜底停止")
                         return
+
                     n = self.addon.capture_count
                     if n != last_count:
                         last_count = n
-                        last_change = time.time()
+                        last_grow = time.time()
                         idle_rounds = 0
-                        continue
-                    if time.time() - last_change < 12:
-                        continue
+                        grew_once = True
 
-                    # ★ v2.7.3：先看网络。WiFi 断了继续滚毫无意义 ——
-                    #   客户实测「一直自动翻页但只抓到 59 条」，就是断网后
-                    #   工具不知道，仍每 12 秒滚一次，白滚 7 分钟。
-                    if not self._net_ok():
-                        self.push_log("warn",
+                    h = getattr(self.addon, "scroll_height", 0) or 0
+                    if h > 0:
+                        js_alive = True
+                    elif not warned_nojs:
+                        # 说一次就够，这也是排查时最需要的一句话
+                        warned_nojs = True
+                        self.push_log(
+                            "info",
+                            "⚡ 当前微信为原生渲染，页面内翻页器不可用，"
+                            "已改用滚轮逐屏推进（不抢窗口焦点）")
+
+                    # ③ 网络探测每 3 拍一次（每次最多 4 秒，太频繁会拖慢节拍）
+                    ticks += 1
+                    if ticks % 3 == 1 and not self._net_ok():
+                        self.push_log(
+                            "warn",
                             f"⚠ 网络已断开（或视频号页面连不上），"
                             f"已自动停止批量拉取。当前已抓 "
                             f"{getattr(self.addon, 'batch_count', 0)} 条，"
@@ -4766,66 +4805,82 @@ class App:
                         self.ui_q.put(("batch_autostop", "网断"))
                         return
 
-                    idle_rounds += 1
-
-                    # ★ v2.7.4 关键修正：判「到底」不能只看「有没有新捕获」。
-                    #   实测（客户 2026-10-29）：连续 5 次兜底无新增就被判到底（118 条），
-                    #   但客户手动一翻**还有内容**。
-                    #   原因：单发滚轮只滚一小段，可能还没滚到触发加载的位置；
-                    #         也可能这一屏全是已抓过的重复条目。
-                    #   正确判据 = **滚动位置不再变化**（真的滚不动了才叫到底）。
-                    #   还滚得动 → 继续滚，绝不提前停。
                     from .autopage import find_video_window, post_wheel
                     hwnd, rect = find_video_window()
                     if not hwnd or not rect:
+                        self.push_log(
+                            "warn",
+                            "⚠ 没找到视频号窗口，翻页暂停 —— "
+                            "请打开「微信 → 视频号」窗口并显示列表")
                         continue
-                    # ★ 用页面自己上报的 scrollHeight 判「还长不长」
-                    pos_before = getattr(self.addon, "scroll_height", 0)
+
+                    pos_before = h
                     cx = (rect[0] + rect[2]) // 2
                     cy = (rect[1] + rect[3]) // 2
-                    # 滚大一点（一次 6 格），少滚几轮就能到位
-                    post_wheel(hwnd, -120 * 6, cx, cy)
-                    time.sleep(0.8)
-                    pos_after = getattr(self.addon, "scroll_height", 0)
+                    post_wheel(hwnd, -120 * 6, cx, cy)      # 一次 6 格
+                    try:
+                        time.sleep(SETTLE)
+                    except Exception:
+                        pass
+                    pos_after = getattr(self.addon, "scroll_height", 0) or 0
 
-                    moved = (pos_before is None or pos_after is None
-                             or pos_after != pos_before)
-                    if moved:
-                        # 滚动位置变了 → 页面还有内容，继续滚，计数清零
-                        idle_rounds = 0
-                        grew_at_least_once = True
-                        if not getattr(self, "_bw_no_grow_warned", False) and \
-                                time.time() - last_change > 60:
-                            self._bw_no_grow_warned = True
-                            self.push_log("warn",
-                                "⚠ 页面滚动了 60 秒但没有新的回放数据进来。\n"
-                                "可能这一屏都是已抓过的条目，也可能该栏目需要"
-                                "点击「加载更多」。\n"
-                                "若你手动能看到更多内容，请把日志发给我排查。")
-                        last_change = time.time()
-                        self.push_log("info",
-                                      "⚡ 页面脚本未滚动，已用滚轮兜底推进"
-                                      "（页面还有内容，继续）")
-                        continue
+                    if js_alive:
+                        # ③-有信号：高度还在变 = 还有内容（沿用原判据，准确）
+                        if pos_after != pos_before:
+                            idle_rounds = 0
+                            grew_once = True
+                        else:
+                            idle_rounds += 1
+                        need = IDLE_JS + (3 if grew_once else 0)
+                        if idle_rounds >= need:
+                            self.push_log(
+                                "ok",
+                                f"⚡ 连续 {need} 次滚动页面高度都没变化，"
+                                f"判定已拉到底，自动停止。本次共抓 "
+                                f"{getattr(self.addon, 'batch_count', 0)} 条")
+                            self.ui_q.put(("batch_autostop", "到底"))
+                            return
+                    else:
+                        # ③-无信号（4.2 原生渲染）：只能按「多久没有新增」判。
+                        #   耐心放到约 60 秒，措辞不武断 —— 宁可多滚几下，
+                        #   也不要像以前 40 秒就宣布到底（客户手动一看还有）。
+                        flat = time.time() - last_grow
+                        if flat >= IDLE_NOJS_ROUNDS * TICK:
+                            self.push_log(
+                                "ok",
+                                f"⚡ 已连续 {int(flat)} 秒没有新内容进来，"
+                                f"判为拉到底并停止。本次共抓 "
+                                f"{getattr(self.addon, 'batch_count', 0)} 条。"
+                                "若你看到列表下面还有内容，请再点一次"
+                                "『⚡ 批量拉取』（已抓过的不会重复）")
+                            self.ui_q.put(("batch_autostop", "到底"))
+                            return
 
-                    # 滚不动了 → 才是真的到底
-                    # 曾增长过的页面，再多等 3 轮确认（分页可能有延迟）
-                    need = MAX_IDLE_ROUNDS + (3 if grew_at_least_once else 0)
-                    if idle_rounds >= need:
-                        self.push_log("ok",
-                            f"⚡ 连续 {need} 次滚动页面高度都没变化，"
-                            f"判定已拉到底，自动停止。本次共抓 "
-                            f"{getattr(self.addon, 'batch_count', 0)} 条")
-                        self.ui_q.put(("batch_autostop", "到底"))
-                        return
-                    # ★ v2.7.5：这类过程日志改成只在 1/2/4/8 轮打一次，
-                    #   避免每 6 秒一条把日志框刷满（也是卡顿来源）
-                    if idle_rounds in (1, 2, 4, 8, 16):
-                        self.push_log("info",
-                                      f"⚡ 页面高度未变（{idle_rounds}/{need}），"
-                                      "再试一次")
-                except Exception:
-                    continue
+                    # 进度日志：只在 1/2/4/8… 拍打一次，避免刷屏
+                    if ticks in (1, 2, 4, 8, 16, 32, 64, 128, 256):
+                        if js_alive:
+                            self.push_log(
+                                "info",
+                                f"⚡ 已翻 {ticks} 屏（页面高度 {pos_after}，"
+                                f"已抓 {getattr(self.addon, 'batch_count', 0)} 条）")
+                        else:
+                            self.push_log(
+                                "info",
+                                f"⚡ 已翻 {ticks} 屏（最近一次新增 "
+                                f"{int(time.time() - last_grow)} 秒前，"
+                                f"已抓 {getattr(self.addon, 'batch_count', 0)} 条）")
+            except Exception as e:                       # noqa: BLE001
+                # ★ 绝不静默退出：以前 except: continue 会把崩溃吞掉，
+                #   客户只看到"不翻了"，日志里什么都没有。
+                self.push_log(
+                    "err",
+                    f"❌ 滚轮翻页线程异常退出：{type(e).__name__}: {e}\n"
+                    "批量拉取已失效，请重新点『⚡ 批量拉取』；"
+                    "若反复出现请把日志发回")
+            finally:
+                # 线程正常/异常结束都清掉对外开关，允许下次重新启动
+                if getattr(self, "_bw_stop", None) is stop_ev:
+                    self._bw_stop = None
 
         self._bw_thread = _th.Thread(target=_loop, daemon=True)
         self._bw_thread.start()
@@ -4861,10 +4916,9 @@ class App:
                 "【短视频】和【直播回放】都用这一个按钮，会自动识别：\n"
                 "  · 短视频：整页入库 + 逐屏往下滚\n"
                 "  · 直播回放（≥10 分钟）：整页全部入库 + 滚到底\n"
-                "滚动只作用于「当前选中」的视频号窗口，"
-                "**不会把窗口顶到最前、不抢焦点**；\n"
-                "被其他窗口遮挡也继续滚；拉到底或点『停止批量』才停。\n"
-                "若要切换拉取对象，点一下目标视频号窗口即可。")
+                "滚动不会把窗口顶到最前、不抢焦点；被其他窗口遮挡也继续滚。\n"
+                "拉到底或点『停止批量』才停；若中途停下还有内容，再点一次即可"
+                "（已抓过的不会重复）。")
         else:
             self.addon.natural_capture = self.cfg.natural_capture
             self.natural_var.set(self.cfg.natural_capture)

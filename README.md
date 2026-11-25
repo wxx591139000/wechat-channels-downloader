@@ -50,7 +50,7 @@
 
 ### 方式 A：免安装便携版（推荐，无需 Python 环境）
 
-1. 下载 `dist/多平台视频下载器-v3.4.21-win64-portable.zip`，解压到任意目录
+1. 下载 `dist/多平台视频下载器-v3.4.22-win64-portable.zip`，解压到任意目录
    （建议路径不含中文/空格，如 `D:\sphdl\`）
 2. 双击 `多平台视频下载器.exe`
 3. 首次使用先装 CA 证书（见下节）
@@ -240,10 +240,11 @@ CDN 对单连接限速（约 400KB 一掐 + 微信 UA 50-85KB/s），这是上�
 
 ## 版本
 
-当前版本：**v3.4.21**
+当前版本：**v3.4.22**
 
 | 版本 | 日期 | 变更 |
 |---|---|---|
+| **v3.4.22** | 2026-11-25 | **修「批量拉取」在微信 4.2 上翻页失效**（客户实测：点了不动 / 等 1 分钟才翻 / 翻一半又停）。日志实证三重缺陷：**①崩** —— `_stop_batch_wheel_fallback()` 把 `self._bw_stop` 置 None，线程每轮读 `self._bw_stop.is_set()` → `AttributeError`（gui.py:4732），线程死则翻页永久停止，界面却仍是「停止批量」；改为线程内局部 Event + finally 归零，可重启动。**②慢** —— 第一屏原要求「连续 12 秒无新捕获」，而批量一开整屏几十条入库、捕获持续增长 → 计时被反复刷新，拖到 1 分钟才滚；改为 3 秒预热 + 每 4 秒固定节拍，与捕获无关。**③误判到底** —— 高度判据 `addon.scroll_height` 只由页面内 JS 上报，4.2 原生渲染下（`页面注入 0 次`）恒为 0 → 8 轮约 40 秒就宣布到底；改为双轨：有高度信号按高度判，无信号按「连续 60 秒无新增」判且措辞不武断。另：`except: continue` 不再吞异常（记 err 带类型）、无信号时明确告知「原生渲染，改用滚轮推进」；守卫 `verify_v3422_batch_paging.py`(17) |
 | **v3.4.21** | 2026-11-25 | **用户文档只写「做什么 / 看到什么」。** 界面与手册里原有的 `handleFinder`、`engineConfig.json`、`liteapp`、「一个 HTML 都抓不到」全部撤掉（客户看不懂，技术路线一变就成错话），4.2 段 7 行 → 3 行；补上此前完全缺失的「新版旧版都支持」，且明写**工具自动识别、不用用户选**（不列版本矩阵，免得客户先自己判断是哪版）；代码本就没有版本判断；`wx42fix.status()` 增 `mode` 三态（unsupported / web / liteapp），对话框按三态给按钮 —— **旧版微信不再看到 4.2 专属操作**（原来点了只弹「没找到开关」），无备份时也不给「还原」；修手册第 356 行断裂句（`微信 4.2 起视频号` 硬接 `界面由本地小程序包渲染`）并统一两处口径；新增 `docs/README.md` 文档地图，`docs/使用SOP.md` 标作废（run.bat 时代、仍在教回退微信）；守卫 `verify_v3421_user_docs.py`(36) |
 | **v3.4.20** | 2026-11-25 | **修 P89（致命）：exe 双击闪退 —— v3.4.19 整版不可用。** v3.4.19 把 68 处 `tk.Label(` 批量换成 `Lbl(` 时，`ttk.Label(` 的后缀恰好命中，27 处变成 `tLbl(`；`py_compile` 只查语法、看不见未定义名字，打包也照常成功，客户双击就 `NameError: name 'tLbl' is not defined`（`_build_ui` 3583 行）闪退。现已全部还原，并补上此前缺的那层守卫：新增 `verify_v3420_gui_boot.py`(12) —— 静态用 AST 扫「被调用但整个模块从未绑定」的裸名字（先用事故原样写法做尺子自检），动态用**隐藏窗口真建一次 `App()`** 跑完 `_build_ui`、再真开【用户使用说明】并断言无字面星号；顺带清 `CHANGELOG.md` 标题后 14 行空行与重复条目 |
 | **v3.4.19** | 2026-11-25 | **修 P87：能力升级了，文案没跟上 —— 同一次失败里两句话互相打脸。** `pipeline.py` 在「视频加密但没有 decode_key」时仍打印「唯一可行：把微信回退到 4.1 及更早版本」「这不是本软件的缺陷，是协议层面的封堵」，而 v3.4.18 已证明一个开关就能切回网页渲染并真机下载成功 —— 客户会先在日志里看到「建议降级微信」，再在弹窗里看到「一键兼容 4.2」。现改为指向【🔧 微信 4.2 兼容】并写明「不需要降级微信」；失败日志再按本机实况补一句：开关仍开着 → 直接说去哪点；已是网页渲染却仍缺钥匙 → 提示「多半是改完没完全退出微信（只关窗口不重启进程，liteapp 还在跑旧配置）」。`status()` 要扫盘，故整进程只探一次并缓存（一次播放会连续触发多个分片失败）。**守卫补漏**：`verify_v3418` 的文案守卫原来只扫 `gui.py`，`pipeline.py` 那句旧结论因此整整漏过一个版本 —— 现改为扫全包 `sphdl/*.py`（注释行与「不需要降级」这类否定说法豁免，不误伤「小程序短剧的唯一可行方式」），新增 D7~D10 锁住全包文案与 pipeline 引导，用例 50 → 54；**融合 ltaoo/wx_channels_download 的 LiteApp 方案（PR #611）**：4.2 视频号由 `liteapp.weixin.qq.com` 小程序渲染，其 libpag SDK 从 `res.wx.qq.com/t/wx_fed/cdn_libs/res/libpag/<ver>/libpag(.min).js` 加载、走代理且是纯 JS → 新模块 `sphdl/liteapp.py` 在**末尾追加**运行时（原码一字节不改），只包不改地包住 `finderGetCommentDetail`/`finderPcFlow`/`finderGetRecommend` 等，把 `result.data.object`（含 objectDesc 与 key）POST 到 `res.wx.qq.com/__sphdl/liteapp/capture`（代理 mock，CORS 只放行 liteapp 域），复用原解析与解密链路 ——**不改微信配置、不用重启登录**，`handleFinder=false` 降为兜底；SDK 响应去 ETag/Last-Modified + `no-store`（否则命中缓存钩子又没了）；**界面星号根治**：68 处 `tk.Label`→`Lbl()`、80 处 `messagebox.*`→`mb`、日志→`no_md()`，说明窗口用 `insert_md()` 做真粗体（Windows YaHei UI 无独立 bold 字重，需显式 `tkfont.Font(weight="bold")` 并挂 widget 防 GC）；新增 `verify_v3419_md_render.py`(29) 与 `verify_v3420_liteapp_hook.py`(24) |
