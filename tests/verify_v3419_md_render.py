@@ -18,6 +18,7 @@
 跑法（在 sphdl/ 下）：
   ../.venv/Scripts/python.exe tests/verify_v3419_md_render.py
 """
+import re
 import sys
 import tkinter as tk
 from pathlib import Path
@@ -112,8 +113,13 @@ def main():
 
         print("\n== E. 源码守卫：不许有人绕过封装 ==")
         gs = src()
+        # ★ v3.4.20：原来按字面 `gs.count("tk.Label(") == 1` 断，而
+        #   `ttk.Label(` 天生包含 `tk.Label(` 这一段 —— 只要有人正常用了
+        #   ttk.Label，这条就假红（P89 修完 tLbl 之后立刻撞上，27 处）。
+        #   改用词边界：要求 `tk.Label(` 前面不是 `t` 等标识符字符。
+        _bare_tk_label = len(re.findall(r"(?<![A-Za-z0-9_.])tk\.Label\(", gs))
         check("E1 裸 tk.Label( 只剩包装器里那 1 处",
-              gs.count("tk.Label(") == 1, str(gs.count("tk.Label(")))
+              _bare_tk_label == 1, str(_bare_tk_label))
         check("E2 裸 messagebox. 调用已清零（只留包装器内 getattr）",
               gs.count("messagebox.") == 0, str(gs.count("messagebox.")))
         check("E3 手写 replace(\"**\") 只留 no_md 那一处",

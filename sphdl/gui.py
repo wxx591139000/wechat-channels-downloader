@@ -1925,15 +1925,15 @@ class App:
         source = self._tier_source_text()
 
         # ---- 当前状态区 ----
-        tLbl(pad, text="当前档位：", font=("Microsoft YaHei UI", 9)).grid(
+        ttk.Label(pad, text="当前档位：", font=("Microsoft YaHei UI", 9)).grid(
             row=0, column=0, sticky="e", pady=(0, 2))
-        tLbl(pad, text=cur_label,
+        ttk.Label(pad, text=cur_label,
                   font=("Microsoft YaHei UI", 10, "bold"),
                   foreground="#0f766e").grid(row=0, column=1, columnspan=3,
                                              sticky="w", pady=(0, 2))
-        tLbl(pad, text="授权状态：").grid(row=1, column=0, sticky="e",
+        ttk.Label(pad, text="授权状态：").grid(row=1, column=0, sticky="e",
                                                pady=(0, 2))
-        tLbl(pad, text=source, foreground="#374151").grid(
+        ttk.Label(pad, text=source, foreground="#374151").grid(
             row=1, column=1, columnspan=3, sticky="w", pady=(0, 2))
 
         # ---- 功能授权（v2.0.19 起；★ v2.6.3 加抖音 + 点赞增强包）----
@@ -1962,11 +1962,11 @@ class App:
         feat_row = ttk.Frame(pad)
         feat_row.grid(row=1, column=2, columnspan=2, sticky="w",
                       padx=(12, 0), pady=(0, 2))
-        tLbl(feat_row, text="功能：", foreground="#6b7280",
+        ttk.Label(feat_row, text="功能：", foreground="#6b7280",
                   font=("Microsoft YaHei UI", 8)).pack(side="left")
 
         def _feat(txt, on, tip, buy=None):
-            lb = tLbl(
+            lb = ttk.Label(
                 feat_row, text=txt + ("√" if on else "✗"),
                 foreground="#0f766e" if on else "#b91c1c",
                 font=("Microsoft YaHei UI", 8, "bold" if not on else "normal"))
@@ -1987,7 +1987,7 @@ class App:
                 lb.bind("<Button-1>", _click)
             return lb
 
-        tLbl(feat_row, text="视频号" + ("√" if _has_vc else "✗"),
+        ttk.Label(feat_row, text="视频号" + ("√" if _has_vc else "✗"),
                   foreground="#0f766e" if _has_vc else "#9ca3af",
                   font=("Microsoft YaHei UI", 8)).pack(side="left")
         _feat("公众号视频", _has_mp,
@@ -2047,7 +2047,7 @@ class App:
         except Exception:
             _dev_txt = "（读取失败）"
             _tok = ""
-        tLbl(pad, text="本机设备码：").grid(row=2, column=0, sticky="e",
+        ttk.Label(pad, text="本机设备码：").grid(row=2, column=0, sticky="e",
                                             pady=(0, 4))
         Lbl(pad, text=_dev_txt, fg="#1e3a5f",
                  font=("Consolas", 11, "bold")).grid(
@@ -2079,12 +2079,12 @@ class App:
                      font=("Consolas", 9)).grid(
                 row=2, column=3, sticky="w", padx=(6, 0), pady=(0, 4))
         else:
-            tLbl(pad, text="（购买设备绑定版时需发给发布方；普通版可忽略）",
+            ttk.Label(pad, text="（购买设备绑定版时需发给发布方；普通版可忽略）",
                       foreground="#9ca3af").grid(row=2, column=3, sticky="w",
                                                   padx=(6, 0), pady=(0, 4))
 
         # ---- 当前授权码 ----
-        tLbl(pad, text="当前授权码：").grid(row=3, column=0, sticky="e",
+        ttk.Label(pad, text="当前授权码：").grid(row=3, column=0, sticky="e",
                                                  pady=(0, 8))
         code_shown = (info["code"] if info else
                       (getattr(self.cfg, "license_code", "") or "（未输入）"))
@@ -2097,10 +2097,10 @@ class App:
             row=4, column=0, columnspan=4, sticky="we", pady=(2, 10))
 
         # ---- 更换授权码区 ----
-        tLbl(pad, text="更换授权码：",
+        ttk.Label(pad, text="更换授权码：",
                   font=("Microsoft YaHei UI", 9, "bold")).grid(
             row=5, column=0, columnspan=4, sticky="w", pady=(0, 4))
-        tLbl(pad, text="把发布方发来的授权码粘到下面，点「激活」立即生效"
+        ttk.Label(pad, text="把发布方发来的授权码粘到下面，点「激活」立即生效"
                            "（无需重启）：",
                   foreground="#6b7280", wraplength=380, justify="left").grid(
             row=5, column=0, columnspan=4, sticky="w", pady=(0, 4))
@@ -2110,7 +2110,7 @@ class App:
         new_entry.grid(row=6, column=0, columnspan=4, sticky="we", pady=(0, 4))
 
         hint_var = tk.StringVar(value="")
-        hint_lbl = tLbl(pad, textvariable=hint_var, foreground="#b91c1c",
+        hint_lbl = ttk.Label(pad, textvariable=hint_var, foreground="#b91c1c",
                              wraplength=380, justify="left")
         hint_lbl.grid(row=7, column=0, columnspan=4, sticky="w", pady=(0, 8))
 
@@ -3580,7 +3580,7 @@ class App:
         # ===== ⑦ 状态栏 =====
         # ★ v3.1.2：改用 Status.TLabel（浅灰底 + 深灰字 + 左右内边距），
         #   去掉 relief="sunken"（凹陷感是老式 Windows 风格）。
-        self.status_bar = tLbl(root, text="", style="Status.TLabel",
+        self.status_bar = ttk.Label(root, text="", style="Status.TLabel",
                                     anchor="w")
         self.status_bar.pack(fill="x", side="bottom")
 
@@ -3607,7 +3607,7 @@ class App:
                  "启动后打开微信视频号播放视频即可捕获。\n"
                  "注意：首次使用请先装好 CA 证书；停止时自动恢复系统代理。")
 
-        tLbl(eng, text="代理端口").pack(side="left", padx=(16, 2))
+        ttk.Label(eng, text="代理端口").pack(side="left", padx=(16, 2))
         self.port_var = tk.StringVar(value=str(self.cfg.port))
         self.ent_port = ttk.Entry(eng, textvariable=self.port_var, width=7)
         self.ent_port.pack(side="left")
@@ -3637,8 +3637,8 @@ class App:
         #   再塞一个按钮会把「状态」「用户使用说明」挤出去（v3.1.2 踩过 1px 的老账）。
         #   主入口仍是「抓不到视频」弹窗里的【一键兼容 4.2】。
 
-        tLbl(eng, text="CA证书:").pack(side="left", padx=(18, 2))
-        self.ca_label = tLbl(eng, text="检测中…", foreground="#d97706")
+        ttk.Label(eng, text="CA证书:").pack(side="left", padx=(18, 2))
+        self.ca_label = ttk.Label(eng, text="检测中…", foreground="#d97706")
         self.ca_label.pack(side="left")
         self.btn_cert = ttk.Button(eng, text="安装/检测", width=10,
                                    command=self._on_cert_btn)
@@ -3647,7 +3647,7 @@ class App:
                  "检测并安装 mitmproxy CA 证书。\n"
                  "首次使用必须安装，否则 HTTPS 解密失败、无法捕获。")
 
-        self.eng_label = tLbl(eng, text="状态: 已停止", foreground="#6b7280")
+        self.eng_label = ttk.Label(eng, text="状态: 已停止", foreground="#6b7280")
         self.eng_label.pack(side="right")
         self.btn_guide = ttk.Button(eng, text="❓ 用户使用说明", width=13,
                                     command=self._open_guide)
@@ -3729,7 +3729,7 @@ class App:
                  "点击目标视频号窗口。")
 
         # 当前模式提示（随开关实时变化）
-        self.mode_label = tLbl(_row1, foreground="#6b7280")
+        self.mode_label = ttk.Label(_row1, foreground="#6b7280")
         self.mode_label.pack(side="right", padx=4)
 
         # ===== ②-a2 「📄 公众号视频」按钮（v2.0.19 附加模块） =====
@@ -3985,8 +3985,8 @@ class App:
         _info_row = ttk.Frame(capf)
         _info_row.pack(fill="x", pady=(6, 0))
         limf = ttk.Frame(_info_row)
-        tLbl(limf, text="列表上限:").pack(side="left")
-        self.limit_value_lbl = tLbl(
+        ttk.Label(limf, text="列表上限:").pack(side="left")
+        self.limit_value_lbl = ttk.Label(
             limf, text="", font=("Microsoft YaHei UI", 9, "bold"),
             foreground="#0f766e")
         self.limit_value_lbl.pack(side="left", padx=(6, 2))
@@ -4006,7 +4006,7 @@ class App:
                  "换码随时可换：把新码粘进弹窗点「激活」即可，"
                  "降档会裁掉超出记录（磁盘文件保留）。\n"
                  "本版本档位由发布方预置时，无需也不能自行修改。")
-        self.limit_hint = tLbl(limf, foreground="#6b7280")
+        self.limit_hint = ttk.Label(limf, foreground="#6b7280")
         self.limit_hint.pack(side="left", padx=6)
         # 注：状态栏首次刷新要等 self.addon 建好（_update_status_bar 会读它），
         # 故不在此处调用，见 App.__init__ 末尾的 _refresh_limit_display()
@@ -4016,7 +4016,7 @@ class App:
         #   —— 反过来会让「更改…/打开文件夹」被挤成 1×1（原来就是这样）。
         dirf = ttk.Frame(_info_row)
         dirf.pack(side="right")
-        tLbl(dirf, text="下载目录:").pack(side="left")
+        ttk.Label(dirf, text="下载目录:").pack(side="left")
         self.dir_var = tk.StringVar(value=self.cfg.download_dir)
         # 宽度 52 → 34：52 字符会把整行撑爆，26 是量出来的结果
         self.dir_entry = ttk.Entry(dirf, textvariable=self.dir_var, width=26)
@@ -8675,9 +8675,9 @@ class App:
         pad = ttk.Frame(win, padding=14)
         pad.pack(fill="both", expand=True)
 
-        tLbl(pad, text="① 粘贴公众号文章链接",
+        ttk.Label(pad, text="① 粘贴公众号文章链接",
                   font=("Microsoft YaHei UI", 10, "bold")).pack(anchor="w")
-        tLbl(pad,
+        ttk.Label(pad,
                   text="在微信里打开文章 → 右上角「…」→ 复制链接 → 粘到下面。\n"
                        "解析出的视频会直接加入主清单（列表里「来源」列显示 📄 公众号），"
                        "和视频号视频一起管理、排序、下载。",
@@ -8702,7 +8702,7 @@ class App:
                  "大文章可能需要 10-30 秒。")
 
         # ---- 解析结果预览（只读）----
-        tLbl(pad, text="② 解析结果",
+        ttk.Label(pad, text="② 解析结果",
                   font=("Microsoft YaHei UI", 10, "bold")).pack(anchor="w",
                                                                 pady=(12, 4))
         cols = ("idx", "vid", "quality")
@@ -8722,7 +8722,7 @@ class App:
         # ---- 底部状态 + 跳转按钮 ----
         bot = ttk.Frame(pad)
         bot.pack(fill="x")
-        status = tLbl(bot, text="等待解析…", foreground="#6b7280")
+        status = ttk.Label(bot, text="等待解析…", foreground="#6b7280")
         status.pack(side="left")
         btn_view = ttk.Button(bot, text="在主清单中查看 ▼", width=16,
                               command=lambda: _goto_main("公众号"))

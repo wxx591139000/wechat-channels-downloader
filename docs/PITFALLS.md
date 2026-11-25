@@ -3811,3 +3811,53 @@ SDK 是**外部 JS**，经过代理、响应体可写；而页面本身是本地
 
 **守卫**：`tests/verify_v3420_liteapp_hook.py`（24 项，离线构造 mitmproxy flow，
 不联网；用真实 fixture 的 objectDesc 走通整条捕获链）。
+
+## P89 ★★★★★ 批量替换误伤：`ttk.Label(` 被吃成 `tLbl(` —— 编译过、打包过、双击闪退（v3.4.20）
+
+**现象**
+
+客户双击 v3.4.19 的 exe，窗口还没出来就没了（无控制台，静默闪退）。命令行跑同一个 exe 才看得到：
+
+```
+File "sphdl\gui.py", line 3583, in _build_ui
+NameError: name 'tLbl' is not defined
+```
+
+**真因**
+
+v3.4.19 为根治「界面上显示字面星号」，把 `tk.Label(` 批量替换成 `Lbl(`：
+
+```python
+b.replace(b"tk.Label(", b"Lbl(")      # 本意：只换 tk.Label
+```
+
+而 `ttk.Label(` = `tt` + **`k.Label(`** —— 后缀命中，`ttk.Label(` 变成 `t` + `Lbl(` = **`tLbl(`**。27 处全中。
+
+**为什么四道既有防线一道都没拦住（这是本次真正的教训）**
+
+| 防线 | 为什么失效 |
+|---|---|
+| `py_compile` | **只做语法检查**。`tLbl(...)` 语法完全合法，NameError 是运行时才解析 |
+| PyInstaller 打包 | 打包不执行 `_build_ui`，只做模块图分析 |
+| 单元测试（17 个文件） | 全是**离线逻辑/文案/flow 级**，没有一个真建 GUI；`verify_v3418_ui_smoke` 虽然建了两个对话框，但它 import 的是 `_warn_capture_failed` 那几条路径，**不经过 `_build_ui`** |
+| 冻结包冒烟 | 只跑了 `--selftest-*` 与 `--wx42-status` 这些 CLI，**CLI 不进 GUI** |
+
+四个盲区叠起来正好铺满整条出路：**没有一步会执行到出问题的那行代码**。
+
+**解法**
+
+1. 27 处 `tLbl(` 全量还原为 `ttk.Label(`（按字节替换，逐条核对数量）。
+2. 补那一层守卫 `tests/verify_v3420_gui_boot.py`：
+   - **静态**：AST 收集全模块的绑定名（模块级赋值/import/class/def/for-with-except 的 as/**任何位置的 Store**/函数参数/global），再找「被当函数调用的裸名字」中不在绑定集合里的。尺子先自检（喂本次事故的原样写法，必须抓出 `tLbl`），否则守卫本身可能永远绿。
+   - **动态**：把 `gui.tk.Tk` 换成「建好立刻 `withdraw`」的子类（不闪屏、不抢焦点），`RECORDS_FILE` 指向临时目录，真跑一次 `App()`，把 `_build_ui` 整条路径走完；再真开一次【用户使用说明】窗口并断言里面没有字面星号。
+
+**留下的判据**
+
+- **「编译通过」不等于「程序能启动」。** 任何批量文本替换之后，必须有一条**执行到被改代码**的验证，而不是看 exit code。
+- **批量替换要带词边界。** `tk.Label(` 这种短串必然被 `ttk.Label(` 撞上；替换前先 `grep -c` 目标串与「含该串的更长标识符」（`grep -c "ttk.Label("`），两者数量对不上就必须先改策略。
+- **替换后反向搜一遍新名字。** 新引入的标识符（`Lbl(`）如果出现「前面还粘着字母」的形式（`tLbl(`），说明吃了别人的尾巴：
+  `grep -oE "(?<![.\w])(t[A-Z]\w*)\(" gui.py` 应为空。
+- **GUI 项目的回归必须包含一次真启动。** 隐藏窗口 + 临时数据目录成本不到 2 秒，却能拦住「整版不可用」这种最贵的错误。
+- 顺带：`Lbl()` 是包装器名字，`ttk.Label` 走原生通道不吃 markdown 处理 —— **两套通道并存时，批量替换只能对准其中一套**，这也是本次误伤的根源土壤。
+
+**守卫**：`tests/verify_v3420_gui_boot.py`（12 项）。
