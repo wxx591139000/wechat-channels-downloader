@@ -93,9 +93,14 @@ check("U5d ★兜底不调 SetForegroundWindow", not calls, str(calls))
 check("U5e ★兜底不移动光标", "set_cursor_pos" not in seg)
 check("U5f 兜底不用 activate_window", "activate_window" not in seg)
 
-check("U6a 12 秒无进展才触发", "12" in seg and "last_change" in seg)
-check("U6b 每 4 秒检查一次", "wait(4.0)" in seg)
-check("U6c 有新捕获就重置计时", "last_change = time.time()" in seg)
+# ★ v3.4.23：旧断言绑的是旧实现（"12" 秒门槛 / wait(4.0) / last_change）。
+#   v3.4.22 已改成「3 秒预热 + 每 4 秒固定节拍，与捕获无关」，这里按**行为**
+#   重写，判据强度不降：仍然要求「不等捕获停」和「有新增要重置无进展计时」。
+check("U6a 首屏按预热时间触发（不再等「12 秒无新捕获」）",
+      "WARMUP" in seg and "first_tick" in seg)
+check("U6b 节拍固定且可调（默认 4 秒档）",
+      "_bw_tick" in seg and "TICK" in seg)
+check("U6c 有新捕获就重置无进展计时", "last_grow = time.time()" in seg)
 
 check("U7a 批量开启时启动兜底", "_start_batch_wheel_fallback()" in gui)
 check("U7b 批量关闭时停止兜底", "_stop_batch_wheel_fallback()" in gui)

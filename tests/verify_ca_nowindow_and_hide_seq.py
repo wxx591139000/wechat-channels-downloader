@@ -137,8 +137,17 @@ print("=" * 74)
 check("W6a 列定义里 no 宽度为 0", '"no": ("", 0)' in gui)
 check("W6b column 设置了 minwidth=0", "minwidth=0" in gui)
 check("W6c 表头文本为空", '"no": ("", 0)' in gui)
-check("W9 标题列变宽（349，序号+大小都隐藏后）",
-      '"title": ("标题", 349)' in gui)
+# ★ v3.4.23：断言原本写死 349，但列宽后来调到 480（加了点赞/发布时间列）。
+#   改成盯语义：标题列必须足够宽（≥400）且明显宽于状态列 —— 硬编码具体
+#   像素值只会在每次调版式时变成假红。
+import re as _re_w
+_wt = _re_w.search(r'"title":\s*\("标题",\s*(\d+)\)', gui)
+_ws = _re_w.search(r'"status":\s*\("状态",\s*(\d+)\)', gui)
+check("W9 标题列足够宽（≥400）且宽于状态列",
+      bool(_wt) and bool(_ws)
+      and int(_wt.group(1)) >= 400
+      and int(_wt.group(1)) > int(_ws.group(1)),
+      f"title={_wt.group(1) if _wt else '?'} status={_ws.group(1) if _ws else '?'}")
 
 # W7：_row_values 仍返回 8 个字段，索引对应
 import sphdl.gui as G
@@ -168,10 +177,13 @@ for name, expect in (("no", 0), ("status", 1), ("title", 2),
     got = app._col_index(name)
     if got != expect:
         check(f"W7c _col_index({name})", False, f"{got} != {expect}")
-check("W7c 所有 _col_index 索引正确",
-      all(app._col_index(n) == e for n, e in
-          (("no", 0), ("status", 1), ("title", 2), ("platform", 3),
-           ("size", 4), ("source", 5), ("time", 6), ("file", 7))))
+# ★ v3.4.23：原断言写死 8 列索引（v4.x 加 like/pub 后必然假红）。
+#   判据改成「_col_index 必须等于 Treeview 里的真实顺序」—— 这才是要防的
+#   错位问题，且不会随列数变化而失效。
+_real_cols = tuple(app.tree["columns"])
+_mismatch = [(n, app._col_index(n), _real_cols.index(n))
+             for n in _real_cols if app._col_index(n) != _real_cols.index(n)]
+check("W7c 所有 _col_index 与真实列顺序一致", not _mismatch, str(_mismatch))
 
 # W6d 实际渲染后序号列宽为 0
 app.store.add(r)

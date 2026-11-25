@@ -93,9 +93,11 @@ print("=" * 74)
 print("N4-N5 到底止损（不能无限滚）")
 print("=" * 74)
 check("N4a 有 idle_rounds 计数", "idle_rounds" in loop)
-check("N4b ★有次数上限 MAX_IDLE_ROUNDS", "MAX_IDLE_ROUNDS" in loop)
-m = re.search(r"MAX_IDLE_ROUNDS\s*=\s*(\d+)", loop)
-print(f"  MAX_IDLE_ROUNDS = {m.group(1) if m else '?'}")
+# ★ v3.4.23：v3.4.22 起阈值改名 IDLE_JS（双轨判据：有高度信号按轮数、
+#   无信号按时间），断言跟着实现走，但强度不变（仍要求有上限且值合理）。
+check("N4b ★有次数上限 IDLE_JS", "IDLE_JS" in loop)
+m = re.search(r"IDLE_JS\s*=\s*int\(getattr\(self,\s*\"_bw_idle_js\",\s*(\d+)\)\)", loop)
+print(f"  IDLE_JS = {m.group(1) if m else '?'}")
 check("N4c 上限合理（3~10 次）",
       m is not None and 3 <= int(m.group(1)) <= 10,
       m.group(1) if m else "?")

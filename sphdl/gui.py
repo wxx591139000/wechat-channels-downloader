@@ -4756,6 +4756,7 @@ class App:
             grew_once = False
             first_tick = True
             ticks = 0
+            no_win_warned = 0.0     # 「没找到窗口」的提示节流（每 60 秒最多一条）
             try:
                 while not stop_ev.is_set():
                     # ② 固定节拍：第一拍只等 3 秒，之后恒定 4 秒
@@ -4808,10 +4809,18 @@ class App:
                     from .autopage import find_video_window, post_wheel
                     hwnd, rect = find_video_window()
                     if not hwnd or not rect:
-                        self.push_log(
-                            "warn",
-                            "⚠ 没找到视频号窗口，翻页暂停 —— "
-                            "请打开「微信 → 视频号」窗口并显示列表")
+                        # ★ 节流（v3.4.23）：这条每拍（4 秒）都会触发，实测一次
+                        #   运行 210 行日志里 190 行是同一句，真正有用的信息全被
+                        #   埋掉了；而且窗口最小化时 GetWindowRect 是任务栏按钮
+                        #   坐标（157x25），永远找不到 —— 必须提示"别最小化"。
+                        _now = time.time()
+                        if _now - no_win_warned >= 60:
+                            no_win_warned = _now
+                            self.push_log(
+                                "warn",
+                                "⚠ 没找到视频号窗口，翻页暂停 —— 请把"
+                                "「微信 → 视频号」窗口打开并显示列表"
+                                "（窗口**不要最小化**；最小化时无法滚动）")
                         continue
 
                     pos_before = h

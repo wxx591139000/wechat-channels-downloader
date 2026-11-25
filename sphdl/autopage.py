@@ -204,68 +204,200 @@ def _proc_name(pid: int) -> str:
     return ""
 
 
+def _rect_of(hwnd):
+    """返回 ((l, t, r, b), (w, h))。"""
+    import win32gui
+    l, tp, r, b = win32gui.GetWindowRect(hwnd)
+    return (l, tp, r, b), (r - l, b - tp)
+
+
+def _is_minimized(hwnd):
+    """最小化窗口的 GetWindowRect 返回的是任务栏按钮坐标（实测 157x25），
+    拿它算滚动中心会把滚轮投到任务栏上 —— 必须排除。"""
+    try:
+        import win32gui
+        return bool(win32gui.GetWindowLong(hwnd, -16) & 0x20000000)  # WS_MINIMIZE
+    except Exception:
+        return False
+
+
+def _find_content_child(shell_hwnd, min_w, min_h):
+    """在 Qt 壳窗口里下钻，找面积最大的 Chromium 内容子窗口。
+
+    微信 4.2 实测结构：
+        hwnd=2167592  Qt51514QWindowIcon  "微信"        ← 顶层 Qt 壳（可最小化）
+          ├─ 1184332  Chrome_WidgetWin_0  "微信" 878x604 ← 真正的内容在这
+          ├─ 3936316  Intermediate D3D Window 878x604
+          └─ 1315040  Qt51514QWindowIcon  "Weixin" 1x1
+    """
+    import win32gui
+    best = None
+
+    def _cb(k, _):
+        nonlocal best
+        try:
+            if "Chrome_WidgetWin" not in win32gui.GetClassName(k):
+                return True
+            if not win32gui.IsWindowVisible(k):
+                return True
+            r, (w, h) = _rect_of(k)
+            if w < min_w or h < min_h:
+                return True
+            area = w * h
+            if best is None or area > best[0]:
+                best = (area, k, r)
+        except Exception:
+            pass
+        return True
+
+    try:
+        win32gui.EnumChildWindows(shell_hwnd, _cb, None)
+    except Exception:
+        return None
+    return best
+
+
+# 诊断节流：找不到窗口时，最多每 30 秒打一次候选清单（否则每 4 秒刷一行）
+_last_scan_warn = [0.0]
+_last_pick = [0]
+
+
 def find_video_window():
     """找视频号窗口，返回 (hwnd, rect) 或 (None, None)。
 
-    判据（宁可找不到也不要滚错窗口）：
+    ★ 微信 4.2 把窗口结构换了（2026-11-25 实测，客户机器）
+
+      3.x / 4.0 / 4.1：顶层窗口本身就是 Chromium（`Chrome_WidgetWin_*`），
+                      内容区 == 顶层窗口，旧判据能直接命中。
+      4.2+          ：顶层换成 **Qt 壳**（`Qt51514QWindowIcon`），Chromium
+                      被塞进子窗口：
+
+                        Qt51514QWindowIcon "微信"          ← 顶层
+                          └─ Chrome_WidgetWin_0  878x604   ← 内容
+
+      而旧判据是 `if "Chrome_WidgetWin" not in cls: return True` ——
+      **只查顶层类名**，于是在 4.2 上 100% 找不到窗口，滚轮翻页一次都
+      不执行，客户看到的就是「批量拉取不自动翻页」（v3.4.22 实测日志：
+      每 4 秒一行「没找到视频号窗口，翻页暂停」，线程活着但空转）。
+
+    ★ 判据（宁可找不到也不要滚错窗口）
+
       · 进程名在 TARGET_PROCS 里
-      · 窗口可见、标题非空
-      · 尺寸 ≥ 500x400（排除 157x25 那种隐藏/托盘窗）
-      · 类名含 Chrome_WidgetWin
+      · 窗口可见、**未最小化**（最小化的 rect 是任务栏按钮坐标）
+      · 内容区尺寸 ≥ 500x400
+      · 旧版：顶层类名含 Chrome_WidgetWin
+        4.2+：顶层类名含 Qt，且能在子窗口里下钻到 Chromium 内容区
+      · 评分：前台窗口 > 标题含「视频号/直播/finder」 > 面积
     """
     import win32gui
     import win32process
 
+    MIN_W, MIN_H = 500, 400
+    HINTS = ("视频号", "直播", "finder")
+
+    try:
+        fg = win32gui.GetForegroundWindow()
+    except Exception:
+        fg = 0
+
+    # 前台加权只在「前台窗口本身也属于微信」时才启用。
+    # 否则用户点完「批量拉取」，前台是我们的界面，加权毫无意义；
+    # 更糟的情况是用户正在微信聊天 —— 那时给主窗口加分会把**聊天列表**
+    # 当成视频号滚走（旧版注释里就写着「宁可找不到也不要滚错窗口」）。
+    fg_in_wechat = False
+    if fg:
+        try:
+            _, _fpid = win32process.GetWindowThreadProcessId(fg)
+            fg_in_wechat = _proc_name(_fpid) in TARGET_PROCS
+        except Exception:
+            fg_in_wechat = False
+
+    def _is_related(hwnd):
+        """hwnd 自身或祖先链里是否有前台窗口（用户正在看的那一个）。"""
+        cur = hwnd
+        for _ in range(6):
+            if not cur:
+                return False
+            if fg and cur == fg:
+                return True
+            try:
+                cur = win32gui.GetParent(cur)
+            except Exception:
+                return False
+        return False
+
     cands = []
+    seen = []          # 诊断用：所有微信进程的可见窗口
 
     def _cb(hwnd, _):
-        if not win32gui.IsWindowVisible(hwnd):
-            return True
-        title = win32gui.GetWindowText(hwnd)
-        if not title:
-            return True
-        cls = win32gui.GetClassName(hwnd)
-        if "Chrome_WidgetWin" not in cls:
-            return True
         try:
-            _, pid = win32process.GetWindowThreadProcessId(hwnd)
+            if not win32gui.IsWindowVisible(hwnd):
+                return True
+            try:
+                _, pid = win32process.GetWindowThreadProcessId(hwnd)
+            except Exception:
+                return True
+            if _proc_name(pid) not in TARGET_PROCS:
+                return True
+
+            cls = win32gui.GetClassName(hwnd)
+            title = win32gui.GetWindowText(hwnd)
+            rect, (w, h) = _rect_of(hwnd)
+            mini = _is_minimized(hwnd)
+            seen.append(f"{cls}/{(title or '无标题')[:12]}/{w}x{h}"
+                        f"{'/最小化' if mini else ''}")
+
+            if mini:
+                return True
+
+            if "Chrome_WidgetWin" in cls:              # 旧版：顶层即内容
+                if w >= MIN_W and h >= MIN_H:
+                    cands.append({"hwnd": hwnd, "rect": rect, "area": w * h,
+                                  "title": title, "kind": "legacy"})
+                return True
+
+            if "Qt" in cls:                            # 4.2+：下钻子窗口
+                got = _find_content_child(hwnd, MIN_W, MIN_H)
+                if got:
+                    area, kh, kr = got
+                    cands.append({"hwnd": kh, "rect": kr, "area": area,
+                                  "title": title, "kind": "qt"})
+                return True
+            return True
         except Exception:
             return True
-        if _proc_name(pid) not in TARGET_PROCS:
-            return True
-        r = win32gui.GetWindowRect(hwnd)
-        w, h = r[2] - r[0], r[3] - r[1]
-        if w < 500 or h < 400:
-            return True
-        cands.append((hwnd, r, w * h, title))
-        return True
 
     try:
         win32gui.EnumWindows(_cb, None)
     except Exception:
         return None, None
+
     if not cands:
+        now = time.time()
+        if now - _last_scan_warn[0] > 30:
+            _last_scan_warn[0] = now
+            brief = "；".join(seen) if seen else "（一个微信窗口都没有）"
+            logger.warn("未找到可滚动的视频号窗口。看到的微信窗口：" + brief)
         return None, None
 
-    # ★ 评分：标题像"视频号"的优先，其次看面积。
-    #   为什么不能只看面积：微信主窗口也是 Chrome_WidgetWin + 同样进程、
-    #   面积更大；滚错窗口会把聊天列表滚走，客户会以为工具在乱搞。
-    def _score(item):
-        hwnd, r, area, title = item
-        t = title.lower()
-        bonus = 0
-        for kw in ("视频号", "直播", "finder"):
-            if kw in t:
-                bonus = 10_000_000
-                break
-        return bonus + area
+    def _score(c):
+        s = 0
+        if any(k in (c["title"] or "").lower() for k in HINTS):
+            s += 10_000_000
+        if fg_in_wechat and _is_related(c["hwnd"]):
+            s += 5_000_000        # 用户正在看的那个，最可能是视频号
+        return s + c["area"]
 
     cands.sort(key=_score, reverse=True)
-    hwnd, r, _, title = cands[0]
-    if not any(k in title for k in ("视频号", "直播", "finder")):
-        logger.warn("找到的窗口标题不像视频号（" + title[:20] +
-                    "），若滚动无效请先单独打开「微信视频号」窗口")
-    return hwnd, r
+    best = cands[0]
+
+    if best["hwnd"] != _last_pick[0]:
+        _last_pick[0] = best["hwnd"]
+        l, tp, r, b = best["rect"]
+        logger.info(f"翻页目标窗口：hwnd={best['hwnd']} 结构={best['kind']} "
+                    f"标题={(best['title'] or '无')[:16]} "
+                    f"内容区={r - l}x{b - tp}")
+    return best["hwnd"], best["rect"]
 
 
 class AutoPager(threading.Thread):

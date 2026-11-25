@@ -73,14 +73,18 @@ check("T1c ★有「页面还在长 → 继续」的分支",
       "moved = " in loop or "pos_after != pos_before" in loop)
 check("T2a idle 累加在滚动之后", "idle_rounds += 1" in loop)
 check("T3 ★高度变化时 idle 归零", "idle_rounds = 0" in loop)
-check("T3b 归零后 continue（不进入停止判定）",
-      re.search(r"idle_rounds = 0[\s\S]{0,400}?continue", loop) is not None)
-check("T4a 连续 N 次高度不变才停", "MAX_IDLE_ROUNDS" in loop)
-m = re.search(r"MAX_IDLE_ROUNDS\s*=\s*(\d+)", loop)
-print(f"  MAX_IDLE_ROUNDS = {m.group(1) if m else '?'}")
-check("T4b 上限存在且合理（v2.7.4 提到 8）",
+# ★ v3.4.23：v3.4.22 把「高度判据」改成了双轨（有高度信号按轮数 / 无信号按
+#   时间），原来那条「归零后 continue」的路径已不存在，MAX_IDLE_ROUNDS 也改名
+#   成 IDLE_JS。断言改为盯行为：变了归零、没变累加、阈值在 5~15 轮。
+check("T3b ★高度信号下：变了归零、没变才累加（两条路径分开）",
+      "idle_rounds = 0" in loop and "idle_rounds += 1" in loop)
+check("T4a 连续 N 次高度不变才停", "IDLE_JS" in loop)
+m = re.search(r"IDLE_JS\s*=\s*int\(getattr\(self,\s*\"_bw_idle_js\",\s*(\d+)\)\)", loop)
+print(f"  IDLE_JS = {m.group(1) if m else '?'}")
+check("T4b 上限存在且合理（8 轮档）",
       m is not None and 5 <= int(m.group(1)) <= 15, m.group(1) if m else "?")
-check("T4d ★曾增长过的页面会多等 3 轮", "grew_at_least_once" in loop)
+check("T4d ★曾增长过的页面会多等 3 轮",
+      "grew_once" in loop and "(3 if grew_once else 0)" in loop)
 check("T4c 到底提示写明「页面高度都没变化」",
       "页面高度都没变化" in loop, "见 push_log")
 
