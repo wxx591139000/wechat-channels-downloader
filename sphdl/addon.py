@@ -1829,6 +1829,16 @@ class SphAddon:
         """
         if not self.bare_capture:
             return
+        # ★ v3.4.18：页面钩子**已经在工作**时，不再走裸流兜底。
+        #   裸流是「页面没有可注入 HTML」时的应急通道：它拿不到 object_desc，
+        #   也就没有 decode_key —— 收进来只是清单里多一行「无描述」，
+        #   下到 100% 再报「加密无钥匙」，纯噪音。
+        #   2026-11-24 实测（微信 4.2 + handleFinder=false）：同一次会话里
+        #   bridge 钩子注入后，裸流兜底仍收了 9 条，其中 4 条最终解密失败。
+        if self.stat_bridge_html > 0:
+            logger.debug("🩹 裸流兜底跳过（视频号页面钩子已注入，"
+                         "等 bridge 回传带 decode_key 的完整数据）")
+            return
         path = flow.request.path or ""
         # ★ 只有**真视频**才收：`stodownload` 这个路径也用于封面/缩略图
         #   （实测 image/jpg 27KB 也会命中），不加这道闸表里会塞满「0.0MB 的 mp4」。

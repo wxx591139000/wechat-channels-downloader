@@ -50,7 +50,7 @@
 
 ### 方式 A：免安装便携版（推荐，无需 Python 环境）
 
-1. 下载 `dist/多平台视频下载器-v3.4.17-win64-portable.zip`，解压到任意目录
+1. 下载 `dist/多平台视频下载器-v3.4.18-win64-portable.zip`，解压到任意目录
    （建议路径不含中文/空格，如 `D:\sphdl\`）
 2. 双击 `多平台视频下载器.exe`
 3. 首次使用先装 CA 证书（见下节）
@@ -234,16 +234,17 @@ CDN 对单连接限速（约 400KB 一掐 + 微信 UA 50-85KB/s），这是上�
 - 保留旧版本：`dist/vX.Y.Z/` 构建目录与 `dist/*-win64-portable.zip`
   分享包一律不删（目标版本已存在会拒绝，确认覆盖加 `--force`）
 - 分享版 zip 默认放 `dist/`，白名单打包（exe + _internal + install-cert.bat
-  + 使用说明.txt），不含 config/records/logs/downloads 等本机数据
+  + 用户使用说明.txt），不含 config/records/logs/downloads 等本机数据
 - 构建后自动跑冻结自检 + PII 扫描（本机路径/用户名命中即中止）；
   全部通过后自动 git 提交并打 tag `vX.Y.Z`（`--no-commit` 可跳过）
 
 ## 版本
 
-当前版本：**v3.4.17**
+当前版本：**v3.4.18**
 
 | 版本 | 日期 | 变更 |
 |---|---|---|
+| **v3.4.18** | 2026-11-24 | **修 P85：微信 4.2 把视频号改成 liteapp（小程序）本地渲染 —— 一个开关就能切回网页。** 4.2 起视频号界面从本地小程序包渲染，`channels.weixin.qq.com` 只剩 `web/report-perf?pf=lite` 上报、不再下发 HTML，钩子无挂载点 ⇒ 拿不到 `decode_key`。新模块 `sphdl/wx42fix.py` 找到微信 `engineConfig.json`，把 `featureSwitch.handleFinder` 改成 `false` → 视频号回落网页渲染；**只替换这一个布尔值（按字节改）、改前自动备份 `.sphdl-bak`、可一键还原**，找不到文件/没该字段就明确回报「不适用」。真机全链路（4.2.0.13，同账号改前/改后）：改前 HTML 0 次；改后 `GET /web/pages/feed` 与 `/web/pages/home` 均 200 text/html → `🌉 bridge 钩子已注入 #1/#2` → **29 个文件下载+解密成功**，抽检 4 个 `ffprobe` 为 h264+aac 1080×1920 可播。GUI 新增「🔧 微信 4.2 兼容」（状态/关闭/还原），「抓不到视频」弹窗 native 分支直接给【一键兼容 4.2】不再劝人回退 4.1，每次「启动嗅探」自动复查该开关；页面钩子已注入时关闭裸流兜底（实测 9 条里 4 条「加密无钥匙」纯噪音）；「使用说明」改名「用户使用说明」并在开头加【三步上手 SOP】与【4.2 必看】，文末补【抓不到视频怎么查】；分享包里的手册同步改名 `用户使用说明.txt`，并在开头加【三步上手 SOP】+【微信 4.2 用户必看】（此前 22KB 手册里一个字都没提 4.2，4.2 客户解压后无从下手）；交付前复查补 4 处加固：退微信改成「先礼貌关闭→等 8 秒→顽固的才强杀」（原来直接 taskkill /F 可能丢用户草稿）、兜底扫描改 os.walk + 2 秒/8 层双预算（原来 `**` 无时限遍历，老机器上跑在 Tk 主线程会假死）、进程探测按 GBK 解码（原来 text=True 在中文 Windows 静默判成「微信没运行」）、对话框写明「微信升级会重新下发该配置，每次启动嗅探自动复查」并显示共有几处配置一并处理；顺带修两条早已失效的守卫（`verify_v218_delivery` D5 按旧产品名过滤标题行、`verify_usage_clean` U1 标题正则）；**修 P86（断网级，本机实证）**：系统代理被「自己」污染 —— 接管时快照存对、进程被强杀后注册表停在 8899，下次再接管时 `save_proxy_backup()` 无条件覆盖，把己方地址写成「用户原状」，于是 restore 把 8899 写回去、越点越断网；现加四道防线（保存前判己方地址不覆盖 / poisoned 快照只关闭不恢复 / cleanup 与 _setup_windows 不把残留当原状 / 启动时 `stale_self_proxy()` 检测「代理指着 8899 而端口没人听」并直达【恢复网络代理】），`verify_v3418_proxy_selfrecover.py`(31，注入假 winreg 不碰真实注册表)；另有 `verify_v3418_ui_smoke.py`(15) 用隐藏窗口真建两个对话框（不抢焦点）；新增 `--wx42-status/--wx42-fix/--wx42-revert/--selftest-wx42` 与 `verify_v3418_wx42_compat.py`(50) |
 | **v3.4.17** | 2026-11-24 | **修 P84：`response()` 只认 200/206，把 201 的接口响应整个丢掉。** 真机取证（微信 4.2.0.13）：桌面点 `https://weixin.qq.com/sph/<id>` 分享链接，打开的是**真网页** `channels.weixin.qq.com/finder-preview/pages/sph`（200 text/html，`🌉 bridge 钩子已注入`），页面随后 `POST /finder-preview/api/feed/get_feed_info` —— **返回 201**，被 `not in (200, 206)` 挡在门外：不嗅探、不打日志，与「接口没数据」不可区分，排查会一路往证书/网络跑偏。改为 2xx 通吃。同时把四条入口逐条验穿：面板 / 聊天视频号卡片（`pf=lite`，外壳本地包）/ 搜一搜 / 分享链接——**decode_key 全程不出现在 HTTP 上**（分享页的 `get_feed_info` 只回描述与点赞数，media 由 native 经 JSAPI 交给页面），所以代理这条路在 4.2 上解不了，只能回退微信版本。顺手纠正 P83 的错误指导：**桌面版 4.2 的「转发」菜单没有「复制链接」**（右键卡片也没有），只有手机端才有 —— 文案已重写并加守卫。新增 `SPHDL_DEBUG=1` 下的 `finder_preview_dump.jsonl` 取证落盘（默认不写盘）、`verify_v3417_http201_sniff.py`(17) |
 | **v3.4.16** | 2026-11-23 | **查出真因：微信 4.2 把视频号改成原生播放**（P83）。真机实测（微信 4.2.0.13，11-09 升级）：`channels.weixin.qq.com` 的 HTML 请求 **0 次**（重启微信后依然），`🌉 钩子已注入` 0 次、心跳 0 —— 页面不再是 webview；而 `finder.video.qq.com/...stodownload` 有大量 **206 video/mp4** 分片（流确实走代理），下载回来 1.5MB **整段无 `ftyp`/`moov`**，即**加密分片**。所以：拿不到 `object_desc` ⇒ 没有标题/点赞，也没有 `decode_key`（视频号加密前 128KB 的那套方案要它当种子）。历史日志（截至 10-20）里 bridge 捕获 696 次、JS 回调 264 次、API 直嗅 40 次 —— 都是 4.2 之前，与 v3.4.10~3.4.13 任何改动无关。**本版改的是"别再说谎"**：① `debug` 原来是**死开关**（全仓无人置真，`📡` 请求日志在生产里从未出现过）→ 改为 `SPHDL_DEBUG=1` 开启；② 流活动原来**只认 206**，CDN 回 200 时心跳一直写「流活动 77s前」→ 改为 206 或 200+`video/*`；③ **裸流兜底**：只剩流可抓时按 URL 收一条（encfilekey 去重），闸门限定 `video/*` —— 同一路径也用于封面，实测 `image/jpg 27KB` 会被误收成「0.0MB 的 mp4」；④ **加密但没有钥匙不再假装成功**：旧版 `if decode_key and is_encrypted(...)` 走 else 直接 `replace()` 成 `.mp4` 并打印「下载完成（无需解密）」，用户拿到打不开的文件 → 现在删残缺文件 + 发 `failed` + 日志讲清原因；⑤ 诊断新增 `kind=native`（流有、页面没有），与 `kind=nopage`（都没）分开，并给出两条路径（**注：v3.4.17 已纠正——桌面版没有「复制链接」**）：用分享链接打开视频页，或回退微信到 4.1 及更早。新增 `verify_v3416_native_42.py`(23) |
 | **v3.4.15** | 2026-11-23 | **测试把假故障写进了生产日志，然后我们自己信了**（P81）：`tests/verify_v3411_slowlink.py` 为了验证慢流诊断，造了一条 `finder.video.qq.com → ConnectionResetError: upstream timeout` 的假流交给真实 addon，而 `logger` 的目标文件是硬编码的 —— 于是这条**假的**「视频 CDN 连不上」带着**当前时间戳**混进了运行中程序的 `logs/sphdl.log`，复查「抓不到视频」时差点据此去改网络层；实测 `finder.video.qq.com` 只有 A 记录无 AAAA、直连 TCP 31ms / TLS 190ms、经本工具代理 296ms（HTTP 400 只因用了假 encfilekey），链路完全正常。修：`logger._log_dir()` 三档判定（`SPHDL_LOG_DIR` 环境变量 → 指定目录供排障导出；入口脚本在 `tests/` 下 → 系统临时目录；其余 → 生产 `logs/`，**生产行为不变**），临时日志抬头多一行 `[NOTE] 日志目录被改写`。**同时把 `kind=nocache` 的成因说全**：原来只写「页面来自本地缓存」，但 v3.4.14 真机现场是另一种 —— 页面在 22:46 那次会话（端口 **18901**）里已加载并注入钩子，22:49 GUI 起在 **8899**，页面没重新加载 → 钩子一直往**已退出的 18901** 上报（`no-cors` + `try/catch`，前端不报错、后端心跳恒 0），日志表现为「隧道×56、finder 流 20 次、页面注入 0 次、捕获 0 个」。现文案分清「本地缓存」与「上一轮/别的端口加载」，动作仍是关窗口重开但说法不能错。新增 `verify_v3414_log_isolation.py`(9，用**文件 size+mtime 前后对比**真量生产日志没被写，并真跑子进程验证生产入口不改道) 与 `verify_v3414_e2e_capture.py`(19，**端到端**：真起 mitmproxy → 真取视频号页面断言钩子注入且上报端口跟随监听端口 → 以 webview 身份 POST `/__sphdl/bridge` 送真实 objectDesc → 断言捕获出 url/decode_key/md5/描述、重复上报不插第二行)。PITFALLS 新增 P81/P82 |

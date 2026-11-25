@@ -7,6 +7,89 @@ import time
 from pathlib import Path
 
 
+# ───────────────────────── 自污染判据（v3.4.18） ─────────────────────────
+#
+# ★★★ 2026-11-24 真机踩到：本机系统代理被留在 127.0.0.1:8899（己方地址），
+#     而 8899 没有任何监听 → 浏览器/所有走系统代理的程序全部断网。
+#
+#   为什么「恢复网络代理」按钮也救不回来：快照文件会被**自己污染**。
+#   典型序列（本机就是）：
+#     ① 第一次接管：快照存对（原代理 127.0.0.1:7897）
+#     ② 进程被强杀 / 崩溃：注册表留在 127.0.0.1:8899，快照还是 7897
+#     ③ 用户再点「启动嗅探」：save_proxy_backup() **无条件覆盖**，
+#        把"当前状态"（也就是 8899 自己）写成新快照
+#     ④ 之后任何 restore 都把 8899 写回去 —— 越点越断网，且查不出原因
+#
+#   两条防线：
+#     1) 保存时：当前 server 就是己方地址 + 已有快照 → **不覆盖**（保住真的原件）
+#     2) 恢复时：快照里存的是己方地址 → 视为无效快照，**兜底关闭代理**，
+#        并明确告诉用户"你原来的代理（Clash/VPN）请自己重开"
+_SELF_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
+def _parse_hostport(server) -> tuple:
+    """把 ProxyServer 值拆成 (host, port)。兼容 "http=...;https=..." 复合形式。"""
+    if not server:
+        return "", 0
+    s = str(server).strip()
+    if "=" in s:                       # 复合写法：取最后一段 http/https
+        cand = ""
+        for part in s.split(";"):
+            if not part.strip():
+                continue
+            v = part.split("=", 1)[-1].strip()
+            if v.lower().startswith("http"):
+                cand = v.split("://", 1)[-1]
+        s = cand or s.split(";")[0].split("=", 1)[-1].strip()
+    s = s.split("://", 1)[-1]
+    if s.startswith("["):              # [::1]:8899
+        host, _, port = s.partition("]")
+        host = host.lstrip("[")
+        port = port.lstrip(":")
+    elif ":" in s:
+        host, _, port = s.rpartition(":")
+    else:
+        host, port = s, ""
+    try:
+        return host.strip().lower(), int(port or 0)
+    except ValueError:
+        return host.strip().lower(), 0
+
+
+def is_self_addr(server, port: int = 8899) -> bool:
+    """这个代理地址是不是**我们自己**（127.0.0.1:<本工具端口>）。"""
+    host, p = _parse_hostport(server)
+    return host in _SELF_HOSTS and p == int(port)
+
+
+def snapshot_is_poisoned(st, port: int = 8899) -> bool:
+    """快照里存的是不是己方地址（= 已被自己污染，不能拿来恢复）。"""
+    if not isinstance(st, dict):
+        return False
+    return bool(st.get("poisoned")) or is_self_addr(st.get("server"), port)
+
+
+def stale_self_proxy(port: int = 8899) -> bool:
+    """系统代理是否被留在「本工具地址」上，而那个端口没人监听。
+
+    这正是 2026-11-24 本机断网的那个状态：`ProxyEnable=1 /
+    ProxyServer=127.0.0.1:8899`，8899 无监听 → 所有走系统代理的程序全挂。
+    启动时查一次，命中就在日志里提示「点【恢复网络代理】」，别让用户
+    自己去找「为什么突然上不了网」。
+    """
+    if platform.system().lower() != "windows":
+        return False
+    st = read_proxy_state()
+    if not st.get("enabled") or not is_self_addr(st.get("server"), port):
+        return False
+    import socket
+    try:
+        with socket.create_connection(("127.0.0.1", int(port)), timeout=0.6):
+            return False        # 端口有人监听（可能是本工具在跑），不算残留
+    except OSError:
+        return True
+
+
 class ProxyManager:
     def __init__(self, host="127.0.0.1", port=8899):
         self.host = host
@@ -54,6 +137,13 @@ class ProxyManager:
                 self._was_server = server
             except OSError:
                 self._was_server = None
+
+            # ★ v3.4.18：接管前读到的若是**我们自己**（上次崩溃残留），
+            #   说明真正的原代理已经无从得知 —— 不把它记成"原状"，
+            #   否则 cleanup / 应急恢复会把断网状态当成用户原来的设置写回去。
+            if is_self_addr(self._was_server, self.port):
+                self._was_server = None
+                self._was_enabled = False
 
             # ★★★ v3.4.10：必须先摘掉 PAC（AutoConfigURL）和 WPAD 自动发现。
             #
@@ -129,12 +219,24 @@ class ProxyManager:
                 r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
                 0, winreg.KEY_ALL_ACCESS)
             # 精确恢复到运行前的状态（原来开着用户自己的代理 → 原样还给用户）
-            if self._was_enabled:
+            #
+            # ★ v3.4.18：如果"运行前"读到的就是**我们自己**（上一次崩溃没还原，
+            #   注册表里留着 127.0.0.1:8899），绝不能原样写回 —— 那等于把
+            #   「代理指向没人监听的端口」这个故障当成用户原状固化。改为关闭代理。
+            _self = is_self_addr(self._was_server, self.port)
+            if self._was_enabled and not _self:
                 winreg.SetValueEx(key, "ProxyEnable", 0, winreg.REG_DWORD, 1)
             else:
                 winreg.SetValueEx(key, "ProxyEnable", 0, winreg.REG_DWORD, 0)
-            if self._was_server is not None:
+            if self._was_server is not None and not _self:
                 winreg.SetValueEx(key, "ProxyServer", 0, winreg.REG_SZ, self._was_server)
+            if _self:
+                # 顺手把残留的己方地址清掉：代理虽已关闭（不生效），
+                # 但 Windows 设置里还显示 127.0.0.1:8899，用户会以为是我们给他设的
+                try:
+                    winreg.SetValueEx(key, "ProxyServer", 0, winreg.REG_SZ, "")
+                except OSError:
+                    pass
             # ★ v3.4.10：把期间摘掉的 PAC / 自动发现还回去 ——
             #   不还的话，用户原来靠 PAC 上网（公司网/Clash PAC 模式）
             #   在停止嗅探后就会"能上微信但打不开网页"，比抓不到视频更严重。
@@ -212,11 +314,38 @@ def read_proxy_state() -> dict:
 
 
 def save_proxy_backup(path) -> dict:
-    """把当前代理状态快照写入 JSON 文件（引擎接管代理前调用）。"""
+    """把当前代理状态快照写入 JSON 文件（引擎接管代理前调用）。
+
+    ★ v3.4.18：不再无条件覆盖。
+      - 当前系统代理已经是**己方地址**（说明上一次接管没还原干净），
+        而磁盘上已有快照 → **保留旧快照**（那才是用户的原件），直接返回它；
+      - 没有旧快照、且当前就是己方地址 → 说明原件已经丢了，
+        写一份带 `poisoned: true` 的快照，让 restore 走"兜底关闭代理"而不是
+        把自己的 8899 写回去（那样等于把断网固化下来）。
+    """
     import json
     import datetime
 
     st = read_proxy_state()
+    _self_port = 8899
+    try:                                   # 端口以配置为准（避免硬编码漂移）
+        from .config import PROXY_PORT as _self_port
+    except Exception:                      # noqa: BLE001
+        pass
+
+    _old = None
+    try:
+        _old = json.loads(Path(path).read_text(encoding="utf-8"))
+    except Exception:                      # noqa: BLE001
+        _old = None
+
+    if is_self_addr(st.get("server"), _self_port):
+        if isinstance(_old, dict) and not snapshot_is_poisoned(_old, _self_port):
+            return _old                    # 保住真正的原件，绝不覆盖
+        st["poisoned"] = True
+        st["note"] = ("保存时系统代理已是本工具地址，说明上一次接管未还原，"
+                      "无法得知用户原代理；恢复时将直接关闭代理")
+
     st["saved_at"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     Path(path).write_text(json.dumps(st, ensure_ascii=False, indent=2),
                           encoding="utf-8")
@@ -245,7 +374,15 @@ def restore_proxy(backup_path) -> tuple:
         import winreg
         key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, _PROXY_REG_PATH, 0,
                              winreg.KEY_ALL_ACCESS)
-        if backup and "enabled" in backup:
+        _self_port = 8899
+        try:
+            from .config import PROXY_PORT as _self_port
+        except Exception:                          # noqa: BLE001
+            pass
+        # ★ v3.4.18：快照里是"我们自己"就绝不能拿去恢复 —— 那会把
+        #   「代理指向一个没人监听的端口」这个故障**固化**成用户的原状。
+        _poisoned = backup is not None and snapshot_is_poisoned(backup, _self_port)
+        if backup and "enabled" in backup and not _poisoned:
             enabled = int(backup.get("enabled", 0))
             server = backup.get("server")
             winreg.SetValueEx(key, "ProxyEnable", 0, winreg.REG_DWORD, enabled)
@@ -272,8 +409,18 @@ def restore_proxy(backup_path) -> tuple:
             return True, "已恢复到接管前状态：代理关闭"
         else:
             winreg.SetValueEx(key, "ProxyEnable", 0, winreg.REG_DWORD, 0)
+            if _poisoned:
+                # 清掉残留的己方地址，别让用户以为是我们给他设了个代理
+                try:
+                    winreg.SetValueEx(key, "ProxyServer", 0, winreg.REG_SZ, "")
+                except OSError:
+                    pass
             winreg.CloseKey(key)
             _broadcast_proxy_change()
+            if _poisoned:
+                return True, ("快照里存的是本工具自己的代理地址（上一次接管没还原干净），"
+                              "已兜底**关闭**系统代理 —— 关掉后网络立刻恢复。"
+                              "若你平时用 Clash/VPN 走系统代理，请到该工具里重新开启")
             return True, ("无代理快照，已兜底关闭系统代理。"
                           "若你平时用 Clash/VPN 走系统代理，请到该工具里重新开启"
                           "（或设置→网络→代理→手动填写你的代理）")

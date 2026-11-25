@@ -108,7 +108,7 @@ SPHDL-XXXX-… (HMAC 码)  ──微信/QQ──▶  授权管理弹窗 → _act
     ├── 微信视频号下载器.exe     ← PyInstaller onedir 入口
     ├── _internal/               ← 冻结依赖（含 mitmproxy、tkinter 运行时）
     ├── install-cert.bat         ← 证书一键安装（%USERPROFILE%，无硬编码路径）
-    └── 使用说明.txt             ← 用户手册
+    └── 用户使用说明.txt         ← 用户手册
 运行后自动产生（全跟随 exe 所在目录）：downloads/ logs/ config.json records.json
 ```
 

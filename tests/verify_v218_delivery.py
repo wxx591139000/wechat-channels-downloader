@@ -120,10 +120,17 @@ check("D2 说明了删记录后可以重新抓（行为，不写版本）",
       "删记录时会同时解除记忆" in usage)
 check("D3 给出 3 种自助办法", usage.count("①") and "点一下视频号窗口" in usage)
 check("D4 批量拉取段有失焦提示", "自动翻页需要视频号窗口保持选中状态" in usage)
+#   ★ 2026-11-24：这里原来是 `not l.startswith("微信视频号下载器")` ——
+#     产品名早改成「多平台视频下载器」后这条过滤就失效了，标题行的 vX.Y.Z
+#     一直被算进正文，D5 长期假红（等于这条守卫没在守）。改成按标题形态剔除。
+_TITLE_RX = re.compile(r"^多平台视频下载器\s+v\d+\.\d+\.\d+\s*·\s*(?:用户)?使用说明$")
 _usage_body = "\n".join(l for l in usage.splitlines()
-                        if not l.startswith("微信视频号下载器"))
+                        if not _TITLE_RX.match(l.strip()))
 check("D5 不含开发历史式表述（无具体版本号/已修复）",
       not re.search(r"v\d+\.\d+\.\d+", _usage_body) and "已修复" not in usage)
+check("D6 标题行本身格式正确（版本号占位仍在）",
+      _TITLE_RX.match(usage.splitlines()[1].strip()) is not None,
+      usage.splitlines()[1][:40])
 
 # ---------- 6. 文档 ----------
 print("\n" + "=" * 74)

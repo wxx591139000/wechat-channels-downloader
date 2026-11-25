@@ -83,8 +83,23 @@ STATUS_TEXT = {
 STATUS_SORT_ORDER = {"downloading": 0, "decrypting": 1, "pending": 2,
                      "waiting": 3, "done": 4, "failed": 5, "stopped": 6}
 
-# 内置「使用说明」内容（v2.0.16）：首次启动自动弹出，也可点按钮随时查看
+# 内置「用户使用说明」内容（v2.0.16）：首次启动自动弹出，也可点按钮随时查看
+# ★ v3.4.18：开头必须是最短 SOP（用户不看长文），后面才是细节。
 GUIDE_TEXT = """\
+════════ 三步上手（SOP）════════
+1) 点「安装/检测」→ 按向导装好 CA 证书（只做一次，装完重启微信）
+2) 点「▶ 启动嗅探」（工具会自动接管系统代理）
+3) 打开微信 →「视频号」→ 播放视频；清单出现记录后勾选 → 点「⬇ 下载选中」
+   （想全自动：勾上「⚙ 自动下载」，捕获即下）
+
+下完到下载目录取 MP4；用完点「■ 停止嗅探」自动恢复网络代理。
+抓不到？看文末【抓不到视频怎么查】。微信 4.2 用户先看下面这条 ↓
+
+⚠ 微信 4.2 用户必看：视频号改成了「小程序本地渲染」，页面不走网络，
+   工具抓不到。点「❓ 用户使用说明」窗口左下角的【🔧 微信 4.2 兼容】
+   → 按提示重启微信，然后重新打开视频号播放即可。
+
+════════ 详细说明 ════════
 【快速上手 · 约 2 分钟】
 ① 首次使用：点「安装/检测」按向导装好 CA 证书（只需一次）
 ② 点「▶ 启动嗅探」——会自动接管系统代理
@@ -155,6 +170,23 @@ GUIDE_TEXT = """\
   · 每集只有几分钟，抓取很快（几秒）
   · 中途换了别的剧，编号会接着排（想分开存就建个新目录）
   · 下载目录在「设置」里改
+
+════════ 抓不到视频怎么查 ════════
+按顺序做，90% 在前两步就能解决：
+1) 视频号页面必须是【启动嗅探之后】打开的：把视频号窗口整个关掉（右上角 ×，
+   不是最小化），再点微信「发现 → 视频号」重新打开，然后播放
+2) 还不行：点【■ 停止嗅探】→【▶ 启动嗅探】，再重新打开视频号播放
+3) 仍不行：看日志最后几行 —— 工具会直接写出原因
+   （证书没生效 / 页面没重新加载 / 微信 4.2 换了渲染方式）
+
+微信 4.2 专项（目前最常见的原因）：
+· 4.2 起视频号改成「小程序（liteapp）本地包」渲染，界面不再从网络下载，
+  一个 HTML 都抓不到 —— 这不是设置问题，也不是证书问题。
+· 修法：本窗口左下角【🔧 微信 4.2 兼容】→「关闭小程序渲染」
+  → 按提示重启微信 → 重新打开视频号播放，即可正常下载。
+· 它改的是微信的 engineConfig.json（featureSwitch.handleFinder = false），
+  改前自动备份为 engineConfig.json.sphdl-bak；想还原点【还原为微信默认】。
+· 直播不在本功能范围内（视频号直播请用录屏工具）。
 
 """
 STATUS_TAG = {
@@ -353,7 +385,7 @@ class AppConfig:
         #   关闭时：图片不进列表、不参与下载/去重（已下载的图片文件保留）。
         self.download_images = False
         self.natural_capture = True   # 默认自然捕获：当前播放+随后几条，不整页入库（v2.0.7）
-        self.guide_auto_shown = False  # 内置使用说明是否已自动弹出过（v2.0.16）
+        self.guide_auto_shown = False  # 内置用户使用说明是否已自动弹出过（v2.0.16）
         # ★ v3.1.3：日志区高度（像素）。0 = 用出厂默认（矮，把高度让给视频列表）。
         #   用户拖动「列表/日志」之间的分隔条后写入这里，下次启动沿用。
         self.log_pane = 0
@@ -1491,6 +1523,26 @@ class App:
                 pass
 
         threading.Thread(target=self._check_ca, daemon=True).start()
+
+        # ★ v3.4.18：上次若被强杀/崩溃，系统代理可能被留在 127.0.0.1:8899
+        #   而端口没人监听 —— 表现是「整台电脑突然上不了网」，用户根本
+        #   想不到是抓取工具干的（2026-11-24 本机就是这么断的）。
+        #   启动时查一次，命中就在日志里直接给可点的解法。
+        try:
+            from .proxy_manager import stale_self_proxy
+            if stale_self_proxy(config.PROXY_PORT):
+                _m = ("⚠ 系统代理还指着本工具地址 127.0.0.1:"
+                      f"{config.PROXY_PORT}，但那个端口没在跑 —— "
+                      "浏览器/微信现在应该上不了网。点【恢复网络代理】即可修好"
+                      "（不会动你的聊天记录和下载文件）。")
+                self.push_log("warn", _m)
+                self.root.after(900, lambda m=_m: messagebox.showwarning(
+                    "系统代理没有还原", m + "\n\n"
+                    "原因：上一次抓取时程序被强制结束/崩溃，来不及还原代理。\n"
+                    "你自己的 Clash/VPN 需要到它自己的界面里重新开启。",
+                    parent=self.root))
+        except Exception:
+            pass
 
         # 兜底：解释器异常退出（未捕获异常等）时尽力恢复系统代理，
         # 避免浏览器/微信一直指向已死的代理而无法联网。
@@ -2800,7 +2852,7 @@ class App:
         ToolTip(widget, text, delay_ms=2000)
 
     def _open_guide(self):
-        """打开内置「使用说明」窗口（首次启动自动弹出，也可点按钮查看）。"""
+        """打开内置「用户使用说明」窗口（首次启动自动弹出，也可点按钮查看）。"""
         if getattr(self, "_guide_win", None) is not None:
             try:
                 if self._guide_win.winfo_exists():
@@ -2809,7 +2861,7 @@ class App:
             except Exception:
                 pass
         win = tk.Toplevel(self.root)
-        win.title("使用说明")
+        win.title("用户使用说明")
         win.geometry("620x540")
         win.minsize(540, 440)
         win.transient(self.root)
@@ -2836,6 +2888,12 @@ class App:
 
         bar = ttk.Frame(win, padding=(10, 4, 10, 8))
         bar.pack(fill="x")
+        # ★ v3.4.18：微信 4.2 的视频号改成了 liteapp 本地渲染（页面不走网络），
+        #   本工具需要把微信这个开关关掉才能继续抓。入口放在这里而不是工具栏：
+        #   工具栏那一行已经挤满，再加按钮会挤掉「状态」「用户使用说明」。
+        self.btn_wx42 = ttk.Button(bar, text="🔧 微信 4.2 兼容",
+                                  command=self._open_wx42_dialog)
+        self.btn_wx42.pack(side="left", padx=(12, 0))
         ttk.Checkbutton(bar, text="下次启动不再自动显示",
                         variable=self.guide_dont_var).pack(side="left")
         ttk.Button(bar, text="知道了", width=10,
@@ -2885,7 +2943,7 @@ class App:
                       "用于授权管理与售后支持（如换机、重装）。\n\n"
                       "· 不会上传您的视频、文件、浏览记录或微信信息\n"
                       "· 不联网校验、不限制使用，软件可离线工作\n"
-                      "· 详细的收集范围见「使用说明 → 隐私说明」")
+                      "· 详细的收集范围见「用户使用说明 → 隐私说明」")
 
     def _refresh_watermark(self):
         """刷新防盗声明右侧的授权状态文案（v2.0.19）。"""
@@ -3492,6 +3550,11 @@ class App:
                  "应急：把系统代理恢复到本工具接管前的状态（会同时停止嗅探）。\n"
                  "网络突然打不开时优先点它。")
 
+        # ★ v3.4.18：微信 4.2「视频号 liteapp 渲染」开关放在「用户使用说明」窗口里
+        #   —— 引擎那一行已经有 启动/端口/自动代理/恢复代理/证书/状态/说明，
+        #   再塞一个按钮会把「状态」「用户使用说明」挤出去（v3.1.2 踩过 1px 的老账）。
+        #   主入口仍是「抓不到视频」弹窗里的【一键兼容 4.2】。
+
         ttk.Label(eng, text="CA证书:").pack(side="left", padx=(18, 2))
         self.ca_label = ttk.Label(eng, text="检测中…", foreground="#d97706")
         self.ca_label.pack(side="left")
@@ -3504,11 +3567,11 @@ class App:
 
         self.eng_label = ttk.Label(eng, text="状态: 已停止", foreground="#6b7280")
         self.eng_label.pack(side="right")
-        self.btn_guide = ttk.Button(eng, text="❓ 使用说明", width=10,
+        self.btn_guide = ttk.Button(eng, text="❓ 用户使用说明", width=13,
                                     command=self._open_guide)
         self.btn_guide.pack(side="right", padx=(0, 10))
         self._tt(self.btn_guide,
-                 "打开内置「使用说明」：快速上手 + 小技巧。\n"
+                 "打开内置「用户使用说明」：开头是三步 SOP，后面是小技巧与\n抓不到视频的排查（含微信 4.2 专项）。\n"
                  "首次启动会自动弹出一次；鼠标悬停任意按钮 2 秒"
                  "也有单按钮说明。")
 
@@ -4340,7 +4403,7 @@ class App:
 
         self._refresh_tree_all()
         self._update_capture_hint()
-        # 首次启动自动弹出「使用说明」（v2.0.16）
+        # 首次启动自动弹出「用户使用说明」（v2.0.16）
         if not self.cfg.guide_auto_shown:
             self.root.after(300, self._open_guide)
 
@@ -4899,6 +4962,16 @@ class App:
             self.root.update_idletasks()
         except Exception:
             pass
+        # ★ v3.4.18：启动前先看一眼「微信 4.2 是不是又用 liteapp 渲染视频号了」。
+        #   这一步只需读一个 json，毫秒级；命中就在日志里明说该怎么修，
+        #   免得客户播了半小时、靠「抓不到」弹窗才发现根因。
+        try:
+            from . import wx42fix as _w42
+            _line = _w42.summary_line()
+            if _line:
+                self.push_log("warn", _line)
+        except Exception:
+            pass
         self._start_pending = True    # 标记：这次是用户发起的启动，失败要弹窗
         # 解析端口
         try:
@@ -5271,9 +5344,9 @@ class App:
                     f"**没有视频号页面请求**（kind=nopage）｜命中：{_hosts_txt}")
         elif kind == "native":
             _log = (f"⚠ 诊断：视频流在走代理（{n} 次流量）但**没有视频号页面**"
-                    f"（kind=native）—— 微信 4.2 把视频号改成原生播放：页面不再走"
-                    f"网络、没有 HTML 可注入，视频流本身是加密分片缺解码钥匙｜"
-                    f"命中：{_hosts_txt}")
+                    f"（kind=native）—— 微信 4.2 把视频号交给 liteapp 本地包渲染："
+                    f"页面不走网络、没有 HTML 可注入（可用【一键兼容 4.2】切回"
+                    f"网页渲染）｜命中：{_hosts_txt}")
         elif kind == "nocache":
             _log = (f"⚠ 诊断：视频号页面有请求 {n} 次，但**一次页面 HTML 都没收到**"
                     f"（kind=nocache）—— 页面没重新从网络加载：要么来自本地缓存，"
@@ -5306,7 +5379,7 @@ class App:
         _bar_txt = {
             "tls": "  证书没生效：微信流量解不开",
             "nopage": "  没看到视频号页面：可能没打开 PC 端「视频号」",
-            "native": "  微信 4.2 原生播放：没有页面可注入，拿不到解码钥匙",
+            "native": "  微信 4.2 把视频号改成 liteapp 渲染：一键切回网页渲染",
             "nocache": "  视频号页面没重新加载：钩子挂不上",
             "nohook": "  视频号页面在活动，但钩子没挂上",
         }.get(kind, "  检测到视频号在活动，但没抓到视频")
@@ -5332,12 +5405,14 @@ class App:
                    "  · 手机上看视频号抓不到（流量不经过电脑）\n"
                    "  · 公众号文章里的视频不等于视频号视频（那是另一个功能）\n\n")
         elif kind == "native":
-            head = "⚠ 微信 4.2 的视频号是原生播放，代理拿不到解码钥匙"
+            head = "⚠ 微信 4.2 把视频号换成了「小程序渲染」，页面不走网络了"
             why = ("视频流**确实走了代理**（所以能看出你在播视频），但解不了：\n"
-                   "  · 视频号页面不再走网络 → 没有可注入的 HTML，钩子挂不上\n"
-                   "  · 4.2 把「媒体地址 + decode_key」改成由微信**内部通道**下发，"
-                   "全程不出现在 HTTP 上（本版已逐条实测，见下）\n"
-                   "  · 视频流本身是**加密分片**，没有钥匙保存下来也放不了\n\n")
+                   "  · 4.2 起视频号的界面是 liteapp（半屏小程序）**本地包**渲染，\n"
+                   "    channels.weixin.qq.com 只剩接口上报，不再返回页面 HTML\n"
+                   "  · 没有 HTML → 钩子挂不上 → 拿不到 object_desc 里的 decode_key\n"
+                   "  · 视频流本身是**加密分片**，没有钥匙保存下来也放不了\n\n"
+                   "好消息：微信留了这个开关，关掉就回落成**网页渲染**，\n"
+                   "本工具的注入链路立刻恢复（已实测可下载+解密，见下）。\n\n")
         elif kind == "nocache":
             head = "⚠ 视频号页面没有重新加载，钩子挂不上"
             why = ("视频号页面确实在活动，但它没有重新从网络加载 —— 我们改不到"
@@ -5378,21 +5453,19 @@ class App:
                      "说明：以上都做了还抓不到，请把「本次命中的微信域名」"
                      "连同日志一起发给客服。")
         elif kind == "native":
-            _todo = ("这不是设置问题，是微信 4.2 改了架构。\n"
-                     "本版已把四条路都实测过，**没有一条能拿到 decode_key**：\n"
-                     "  · 视频号面板（发现→视频号）：原生渲染，0 次 HTML\n"
-                     "  · 聊天里的视频号卡片：lite 页，页面外壳是本地包，数据经 native\n"
-                     "  · 搜一搜里播放：仍是原生\n"
-                     "  · weixin.qq.com/sph 分享链接：**这个是真网页**"
-                     "（日志有权注入钩子），但它的 get_feed_info 只回描述/点赞数，"
-                     "没有 media；解码钥匙仍由 native 交给页面\n\n"
-                     "真正能出成片的做法：\n"
-                     "  1. **把微信回退到 4.1 或更早**（那时视频号是网页渲染，"
-                     "decode_key 随 object_desc 走网络，直接播放就能抓）—— 唯一可行的路\n"
-                     "  2. 临时要片子：用手机端另存，或用其它导出工具\n\n"
-                     "注意：桌面版 4.2 的「转发」菜单里**没有**「复制链接」"
-                     "（只有 转发给朋友 / 分享到朋友圈 / 收藏），别再去找它；"
-                     "复制链接只有手机端才有。")
+            _todo = ("这不是设置问题，是微信 4.2 改了视频号的渲染方式。\n\n"
+                     "点下面【一键兼容 4.2】，它会：\n"
+                     "  · 找到微信的 engineConfig.json，把\n"
+                     "    featureSwitch.handleFinder 改成 false（关掉小程序渲染）\n"
+                     "  · 改之前自动备份为 engineConfig.json.sphdl-bak\n"
+                     "  · 只动这一个布尔值，其余配置一个字节都不碰\n\n"
+                     "然后**完全退出微信再重新登录**（托盘右键 → 退出），\n"
+                     "重新打开视频号播放 —— 页面会走网络，钩子能挂上，\n"
+                     "下载 + 解密都正常。\n\n"
+                     "想还原：点【还原为微信默认】，或把同目录下的\n"
+                     "engineConfig.json.sphdl-bak 改名回 engineConfig.json。\n\n"
+                     "说明：桌面版 4.2 的「转发」菜单里**没有**「复制链接」"
+                     "（只有 转发给朋友 / 分享到朋友圈 / 收藏），别再去找它。")
         elif kind == "nocache":
             _todo = ("按顺序做，第 1 步基本就能解决：\n"
                      "  1. 把视频号窗口**整个关掉**（右上角 ×，不是最小化），\n"
@@ -5422,28 +5495,25 @@ class App:
         btns.pack(fill="x", padx=24, pady=(8, 14))
 
         def _kill_wechat():
-            names = ("WeChat.exe", "Weixin.exe", "WeChatAppEx.exe",
-                     "WeChatAppEx_new.exe")
-            done = []
-            for nm in names:
-                try:
-                    r = subprocess.run(["taskkill", "/IM", nm, "/F"],
-                                       capture_output=True, timeout=20,
-                                       creationflags=getattr(
-                                           subprocess, "CREATE_NO_WINDOW", 0))
-                    if r.returncode == 0:
-                        done.append(nm)
-                except Exception:
-                    pass
-            self.push_log("ok" if done else "info",
-                          f"已退出微信：{', '.join(done)}" if done
-                          else "没检测到运行中的微信")
+            # ★ v3.4.18：统一走「先礼貌关闭 → 等 8 秒 → 顽固的才强杀」，
+            #   这里原来是直接 taskkill /F（等于拔电源，可能丢用户正在打的草稿）。
+            self._wx42_try_kill_wechat(win)
             win.destroy()
 
         # ★ v3.4.9：kind=nopage 是"视频号窗口压根没开"，重启微信基本没用，
         #   按钮文案别把人往错路上带。
         # ★ v3.4.12：even 更没必要退微信 —— nocache 的页面缓存在磁盘上，
         #   退微信重开还是同一份缓存。这类只留「我知道了」，避免客户白折腾。
+        if kind == "native":
+            tk.Button(btns, text="🔧 一键兼容 4.2", 
+                      command=lambda: (win.destroy(),
+                                       self._wx42_apply(parent=None,
+                                                        ask_restart=True)),
+                      bg="#1f883d", fg="#ffffff", relief="flat",
+                      font=("Microsoft YaHei UI", 12, "bold"),
+                      activebackground="#1a7f37", activeforeground="#ffffff",
+                      cursor="hand2", padx=16, pady=8).pack(side="left",
+                                                            padx=(0, 8))
         if kind != "nocache":
             tk.Button(btns,
                       text="重启微信（可选）" if kind == "nopage" else "帮我退出微信",
@@ -5457,6 +5527,277 @@ class App:
                   font=("Microsoft YaHei UI", 11),
                   activebackground="#e2e5e9", cursor="hand2",
                   padx=16, pady=8).pack(side="right")
+
+        win.update_idletasks()
+        try:
+            px, py = self.root.winfo_rootx(), self.root.winfo_rooty()
+            pw, ph = self.root.winfo_width(), self.root.winfo_height()
+            w, h = win.winfo_width(), win.winfo_height()
+            win.geometry(f"+{max(0, px + (pw - w) // 2)}+"
+                         f"{max(0, py + (ph - h) // 3)}")
+            win.lift()
+            win.focus_force()
+        except Exception:
+            pass
+
+    # ---------------- 微信 4.2 兼容（liteapp → 网页渲染，v3.4.18） ----------------
+
+    _WX_PROC_NAMES = ("WeChat.exe", "Weixin.exe",
+                      "WeChatAppEx.exe", "WeChatAppEx_new.exe")
+
+    def _proc_alive(self, name: str) -> bool:
+        """某个进程名是否还在跑。
+
+        ★ 不能加 text=True：中文 Windows 的 tasklist 输出是 GBK，
+          按 UTF-8 解码会在读线程里抛 UnicodeDecodeError，静默变 False。
+        """
+        try:
+            r = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {name}"],
+                               capture_output=True, timeout=8,
+                               creationflags=getattr(
+                                   subprocess, "CREATE_NO_WINDOW", 0))
+        except Exception:                            # noqa: BLE001
+            return False
+        out = (r.stdout or b"").decode("gbk", "replace").lower()
+        return name.lower() in out
+
+    def _wx42_try_kill_wechat(self, parent=None):
+        """退出微信（4.2 兼容改完必须重启才生效）。返回被退出的进程名。
+
+        ★ 先礼貌关闭再强杀（2026-11-24 复查时改）：直接 `taskkill /F` 等于
+          拔电源，微信来不及落盘会话/草稿，用户可能丢正在打的消息。所以：
+          ① 不带 /F 关（等同点右上角 ×）→ ② 最多等 8 秒 → ③ 还活着的才强制。
+        """
+        alive = [n for n in self._WX_PROC_NAMES if self._proc_alive(n)]
+        if not alive:
+            self.push_log("info", "没检测到运行中的微信")
+            return []
+        was_running = list(alive)
+
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        for nm in alive:                             # ① 礼貌关闭
+            try:
+                subprocess.run(["taskkill", "/IM", nm],
+                               capture_output=True, timeout=20,
+                               creationflags=flags)
+            except Exception:                        # noqa: BLE001
+                pass
+
+        for _ in range(16):                          # ② 最多等 8 秒
+            alive = [n for n in alive if self._proc_alive(n)]
+            if not alive:
+                break
+            time.sleep(0.5)
+
+        forced = []
+        for nm in alive:                             # ③ 顽固的才强杀
+            try:
+                if subprocess.run(["taskkill", "/IM", nm, "/F"],
+                                  capture_output=True, timeout=20,
+                                  creationflags=flags).returncode == 0:
+                    forced.append(nm)
+            except Exception:                        # noqa: BLE001
+                pass
+
+        # 收尾以「现在还在不在」为准（强杀也可能失败，不能凭 returncode 报功）
+        done = [n for n in was_running if not self._proc_alive(n)]
+        forced = [n for n in forced if n in done]
+        if done:
+            _txt = "、".join(done)
+            self.push_log("ok", f"已退出微信：{_txt}"
+                          + (f"（其中 {('、'.join(forced))} 是强制结束的，"
+                             "可能有未发送的草稿没保存）" if forced else ""))
+        else:
+            self.push_log("warn", "微信没能自动退出，请手动在托盘右键 → 退出后重试")
+        return done
+
+    def _wx42_apply(self, parent=None, ask_restart=True) -> bool:
+        """（主线程）关闭 4.2 的 liteapp 视频号渲染。成功返回 True。"""
+        from . import wx42fix
+        try:
+            st = wx42fix.status()
+        except Exception as e:                        # noqa: BLE001
+            self.push_log("warn",
+                          f"4.2 兼容检查失败：{type(e).__name__}: {e}")
+            return False
+        if not st["applies"]:
+            self.push_log("info", st["note"])
+            messagebox.showinfo("微信 4.2 兼容", st["note"], parent=parent)
+            return False
+        if not st["needed"]:
+            self.push_log("ok", "✅ 视频号已经是网页渲染（handleFinder=false）。"
+                                "若仍抓不到，请完全退出微信后重新登录再试。")
+            if ask_restart and messagebox.askyesno(
+                    "微信 4.2 兼容",
+                    "配置已经是网页渲染了。\n\n"
+                    "4.2 只有在**微信启动时**读这个开关，所以改完/确认后都需要"
+                    "重启微信。现在帮你退出微信吗？", parent=parent):
+                self._wx42_try_kill_wechat(parent)
+            return True
+
+        res = wx42fix.apply_fix()
+        for err in res["errors"]:
+            self.push_log("warn", f"4.2 兼容改写失败：{err}")
+        if res["changed"]:
+            for p in res["changed"]:
+                self.push_log("ok", f"✅ 已切回网页渲染：{p}")
+            if res["backups"]:
+                self.push_log("info", f"原件已备份（随时可还原）：{res['backups'][0]}")
+            self.push_log("info", "⚠ 需要**完全退出微信再重新登录**才生效。")
+            if ask_restart:
+                if messagebox.askyesno(
+                        "微信 4.2 兼容",
+                        "已把视频号切回网页渲染。\n\n"
+                        "微信只在启动时读这个开关，现在需要重启微信。\n"
+                        "现在帮你退出微信吗？（退出后请手动重新打开并扫码/确认登录）",
+                        parent=parent):
+                    self._wx42_try_kill_wechat(parent)
+            return True
+        if res["errors"]:
+            messagebox.showwarning(
+                "微信 4.2 兼容",
+                "改写失败：\n\n" + "\n".join(res["errors"][:3]) +
+                "\n\n如果是「文件被占用」，请先完全退出微信（托盘右键 → 退出）"
+                "再试一次。", parent=parent)
+            return False
+        self.push_log("info", "配置本来就已是 false，无需改动。")
+        return True
+
+    def _wx42_revert(self, parent=None) -> bool:
+        """（主线程）用备份把微信配置还原成用户原状。"""
+        from . import wx42fix
+        try:
+            res = wx42fix.revert_fix()
+        except Exception as e:                        # noqa: BLE001
+            self.push_log("warn", f"4.2 还原失败：{type(e).__name__}: {e}")
+            return False
+        for err in res["errors"]:
+            self.push_log("warn", f"4.2 还原失败：{err}")
+        if res["reverted"]:
+            for p in res["reverted"]:
+                self.push_log("ok", f"✅ 已还原为微信默认：{p}")
+            self.push_log("info", "重启微信后视频号会回到小程序渲染（本工具也就"
+                                  "抓不到了，除非再次点【4.2 兼容】）。")
+            return True
+        if not res["errors"]:
+            self.push_log("info", "没有找到备份，说明当前配置是微信原样，无需还原。")
+        return False
+
+    def _open_wx42_dialog(self):
+        """「🔧 4.2 兼容」对话框：显示状态 + 一键关闭 / 还原。"""
+        from . import wx42fix
+        try:
+            st = wx42fix.status()
+        except Exception as e:                        # noqa: BLE001
+            messagebox.showerror("微信 4.2 兼容",
+                                 f"检查失败：{type(e).__name__}: {e}")
+            return
+        try:
+            if getattr(self, "_wx42_win", None) is not None \
+                    and self._wx42_win.winfo_exists():
+                self._wx42_win.deiconify()
+                self._wx42_win.lift()
+                return
+        except Exception:
+            pass
+
+        win = tk.Toplevel(self.root)
+        self._wx42_win = win
+        win.title("微信 4.2 兼容")
+        win.transient(self.root)
+        win.configure(bg="#ffffff")
+
+        bar = tk.Frame(win, bg="#1f883d", height=42)
+        bar.pack(fill="x")
+        bar.pack_propagate(False)
+        tk.Label(bar, text="  视频号渲染方式（微信 4.2）",
+                 bg="#1f883d", fg="#ffffff",
+                 font=("Microsoft YaHei UI", 11, "bold"),
+                 anchor="w").pack(side="left", fill="both")
+
+        body = tk.Frame(win, bg="#ffffff")
+        body.pack(fill="both", expand=True, padx=22, pady=(14, 6))
+
+        state_txt = ("当前：**小程序（liteapp）本地渲染** —— 页面不走网络，"
+                     "抓不到解码钥匙，需要点下面的按钮切换。"
+                     if st["liteapp"] else
+                     "当前：**网页渲染** —— 页面会走网络，钩子能挂上，可以正常抓取。")
+        tk.Label(body, text=state_txt.replace("**", ""),
+                 bg="#ffffff",
+                 fg="#cf222e" if st["liteapp"] else "#1f883d",
+                 font=("Microsoft YaHei UI", 12, "bold"),
+                 wraplength=560, justify="left", anchor="w").pack(fill="x")
+
+        if st["configs"]:
+            _p = st["configs"][0]["path"]
+            _more = ""
+            if len(st["configs"]) > 1:
+                _more = (f"（共 {len(st['configs'])} 处配置需要处理 —— "
+                         "多账号登录过 / 微信留着旧版本包目录，会全部一起改）")
+            tk.Label(body, text=f"配置文件：{_p}{_more}",
+                     bg="#ffffff", fg="#6b7280",
+                     font=("Microsoft YaHei UI", 8),
+                     wraplength=560, justify="left", anchor="w"
+                     ).pack(fill="x", pady=(6, 0))
+            tk.Label(body, text=f"备份：{_p}{wx42fix.BACKUP_SUFFIX}"
+                                "（改前自动生成，还原时用）",
+                     bg="#ffffff", fg="#6b7280",
+                     font=("Microsoft YaHei UI", 8),
+                     wraplength=560, justify="left", anchor="w"
+                     ).pack(fill="x")
+
+        info = (
+            "原理：4.2 起微信把视频号界面做成本地小程序包渲染，"
+            "channels.weixin.qq.com 只剩接口上报、不再返回页面 HTML；"
+            "本工具靠改写页面 HTML 注入钩子，所以钩子没有挂载点。\n\n"
+            "【关闭小程序渲染】只改 featureSwitch.handleFinder 这一个布尔值"
+            "（其余配置一个字节都不动），改前自动备份为 .sphdl-bak。\n"
+            "改完**必须完全退出微信再重新登录**才生效。\n\n"
+            "【还原为微信默认】把备份改名回去，视频号回到小程序渲染。\n\n"
+            "注意：这个配置文件在**带版本号的包目录**下，微信升级后可能重新下发"
+            "（开关又变回 true）。本工具每次点「启动嗅探」都会自动复查，"
+            "发现被改回去会在日志里提示，你再点一次本按钮即可。"
+        )
+        txt = tk.Text(body, height=11, width=62, wrap="word",
+                      bg="#f6f8fa", fg="#1f2328", relief="flat",
+                      font=("Microsoft YaHei UI", 10), cursor="arrow")
+        txt.insert("1.0", info)
+        txt.configure(state="disabled")
+        txt.pack(fill="both", expand=True, pady=(10, 0))
+
+        btns = tk.Frame(win, bg="#ffffff")
+        btns.pack(fill="x", padx=22, pady=(8, 14))
+
+        def _do_apply():
+            win.destroy()
+            self._wx42_apply(parent=None, ask_restart=True)
+
+        def _do_revert():
+            if not messagebox.askyesno(
+                    "还原为微信默认",
+                    "还原后视频号会回到小程序渲染，本工具将**抓不到视频**"
+                    "（除非以后再次点【4.2 兼容】）。\n\n确定还原吗？",
+                    parent=win):
+                return
+            win.destroy()
+            self._wx42_revert(parent=None)
+
+        tk.Button(btns, text="关闭小程序渲染（切回网页，需重启微信）",
+                  command=_do_apply,
+                  bg="#1f883d", fg="#ffffff", relief="flat",
+                  font=("Microsoft YaHei UI", 11, "bold"),
+                  activebackground="#1a7f37", activeforeground="#ffffff",
+                  cursor="hand2", padx=14, pady=8).pack(side="left")
+        tk.Button(btns, text="还原为微信默认", command=_do_revert,
+                  bg="#f0f2f4", fg="#1f2328", relief="flat",
+                  font=("Microsoft YaHei UI", 10),
+                  activebackground="#e2e5e9", cursor="hand2",
+                  padx=12, pady=8).pack(side="left", padx=(8, 0))
+        tk.Button(btns, text="关闭", command=win.destroy,
+                  bg="#f0f2f4", fg="#1f2328", relief="flat",
+                  font=("Microsoft YaHei UI", 10),
+                  activebackground="#e2e5e9", cursor="hand2",
+                  padx=12, pady=8).pack(side="right")
 
         win.update_idletasks()
         try:

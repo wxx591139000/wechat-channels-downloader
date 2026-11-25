@@ -3526,3 +3526,170 @@ if not (200 <= resp.status_code < 300):
 - 别把 200/206 这种白名单写进通用响应处理；要写就写 2xx 区间。
 - 别拿浏览器直接 GET `channels.weixin.qq.com/finder-preview/...` 来复现：没有微信的
   cookie 会得到 `{"desc":"非法请求","errCode":10012}`（66B），那不是接口坏了。
+
+---
+
+## P85 ★★★★★ 微信 4.2 把视频号改成 liteapp 本地渲染 —— 一个开关就能切回网页（v3.4.18）
+
+**现象**
+
+客户升到微信 4.2 后：视频能播、代理里能看到 `finder.video.qq.com` 的
+`stodownload` 分片，但**视频号页面 HTML 一次都没有**（注入 0 次、捕获 0 个）。
+早期版本会把它误判成「证书没生效」或「页面开太早」，让客户反复重启微信，
+白折腾。
+
+**真因（2026-11-24 真机取证，微信 4.2.0.13）**
+
+4.2 起视频号界面由 **liteapp（半屏小程序容器）本地包**渲染：
+zip 包从 `mmwxalite.wxqcloud.qq.com/liteapp/wxalite*.zip` 下发、解压到
+`%APPDATA%\Tencent\xwechat\radium\users\<hash>\xworker\liteapp\local\packages\`
+后由容器渲染，`channels.weixin.qq.com` 只剩接口上报（`web/report-perf?pf=lite`）。
+没有 HTML ⇒ 本工具的注入点不存在 ⇒ 拿不到 `object_desc` 里的 `decode_key`。
+
+社区同期状态（2026-11，跨项目一致）：
+ltaoo/wx_channels_download #604、nobiyou/wx_channel #136/#141、
+592767809/video_server #65 全在报同一件事，多数回复是「先用 4.1.x」。
+**唯一被实测确认的非降级解法**就是下面这个开关。
+
+**解法：关掉 liteapp 对视频号的处理**
+
+```jsonc
+// %APPDATA%\Tencent\xwechat\radium\users\<hash>\xworker\liteapp\local\packages\
+//   <任意包>\engineConfig\<版本>\dist\engineConfig.json
+{
+  "featureSwitch": {
+    "handleFinder": true,      // ← 改成 false：视频号回落成网页渲染
+    "handleFinderLive": false  // ← 不动（那是直播，另一条链路）
+  },
+  "msgAppIdWhiteList": [ ... ] // ← 一个字都不要动
+}
+```
+
+改完**必须完全退出微信再重新登录**（该文件只在启动时读）。
+本工具已做成产品能力：`sphdl/wx42fix.py` + GUI【🔧 微信 4.2 兼容】+
+CLI `--wx42-fix / --wx42-revert / --wx42-status`。
+
+**实测证据（同一台机器、同一账号、改前/改后）**
+
+| 时刻 | 观测 |
+|---|---|
+| 改前 | `channels.weixin.qq.com` 的 HTML 请求 **0 次**；只有 `finder.video.qq.com` 的 206 视频分片；下载文件 offset 131072 处仍是密文 |
+| 改后·聊天卡片 | `GET /web/pages/feed?oid=…` → **200 text/html 4284B** → `🌉 bridge 钩子已注入 #1` → `🎬 捕获到视频（bridge钩子）` → `✅ 下载并解密完成` |
+| 改后·侧边栏面板 | `GET /web/pages/home?context_id=…` → **200 text/html** → `🌉 bridge 钩子已注入 #2` → 连续捕获 + 下载 |
+| 产出校验 | 连下 29 个文件，抽检 4 个 `ffprobe`：`h264 + aac，1080x1920，79~164s`，全部可播 |
+| 遗留问题 | 同一会话里「裸流兜底」仍收了 9 条，其中 **4 条最终报「加密无钥匙」** |
+
+**顺手修掉的噪音（同版本）**
+
+页面钩子一旦注入（`stat_bridge_html > 0`），`_capture_bare_stream()` 直接返回。
+裸流没有 `object_desc`、没有 `decode_key`，收进来只会让清单多一行「无描述」、
+下到 100% 再报错。**判据：有页面就别用裸流兜底；裸流只服务「页面完全没有」的机器。**
+
+**副作用与边界（必须照实告诉客户）**
+
+- 侧边栏「发现 → 视频号」和聊天里的视频号卡片**都恢复正常**（两处都实测过）；
+- 微信**升级后可能重新下发**这个 engineConfig（它在带版本号的包目录下）。
+  所以本工具在**每次「启动嗅探」时自动复查**一次，命中就在日志里提示，不用客户记；
+- 改的是微信自己的配置文件，因此：**只改一个布尔值、改前备份 `.sphdl-bak`、
+  提供一键还原**；找不到文件或没有该字段时明确回报「不适用」，绝不猜、不乱写；
+- 直播（`handleFinderLive`）不在本范围，别顺手改；
+- 该文件是微信的，我们**不删不挪**，只做单值替换（按字节替换，不重新序列化 JSON，
+  避免把微信的字段顺序/缩进翻掉）。
+
+**回滚**
+
+GUI【🔧 微信 4.2 兼容 → 还原为微信默认】／CLI `--wx42-revert`／手工把
+`engineConfig.json.sphdl-bak` 改名回 `engineConfig.json`。回滚后重启微信，
+视频号回到小程序渲染（本工具也就抓不到了，除非再次关闭）。
+
+**别做的事**
+
+- 别把整个 `engineConfig.json` 用自己拼的 JSON 覆盖 —— 里面 `msgAppIdWhiteList`
+  是微信的白名单，改坏了是小程序全崩，不是"抓不到视频"这么简单。
+- 别改 `handleFinderLive` 想顺手修直播 —— 直播是另一条链路，改了没用还可能出新问题。
+- 别用「删缓存」来治这个病（P82 治的是缓存，本 P 治的是渲染方式，两件事）。
+- 别再把「回退微信 4.1」当唯一出路的官方口径 —— 4.1.13/4.1.15 能用的前提
+  正是那时视频号还是网页渲染；现在有开关，不必牺牲版本。
+
+**交付前复查补的加固（同版本，2026-11-24）**
+
+- **兜底递归必须有预算**：`find_configs()` 精确 glob 未命中时会退一步递归找
+  `engineConfig.json`。原写法是 `glob("*/users/*/xworker/**/engineConfig.json")`
+  —— `**` 会真把整棵 `%APPDATA%\Tencent\xwechat` 走一遍，而这段代码跑在
+  **Tk 主线程**（点按钮时调用），老机器（几十万缓存文件）上就是界面假死。
+  改为 `os.walk` + **2 秒 / 8 层**双预算，超了直接放弃（本来就只是兜底）。
+  守卫：`verify_v3418` G3/G4（真建一棵超深目录，断言必须放弃）。
+- **改完配置要退微信时，先礼貌关闭再强杀**：原来直接
+  `taskkill /IM Weixin.exe /F`，等于拔电源 —— 微信来不及落盘会话/草稿，
+  用户可能丢正在打的消息。改为 ①`taskkill /IM <name>`（等同点右上角 ×）
+  → ②最多等 8 秒 → ③还活着的才 `/F`，并在日志里写明「哪几个是强制结束的」。
+  守卫：`verify_v3418` G5。
+- **进程探测别用 `text=True`**：中文 Windows 的 `tasklist` 是 GBK 输出，
+  按 UTF-8 解码会在读线程里抛 `UnicodeDecodeError`，结果静默变「微信没运行」。
+  统一 `capture_output=True` + `.decode("gbk", "replace")`。守卫：G6。
+- **告诉客户「升级后会重新下发」**：该文件在带版本号的包目录下，微信升级
+  可能把 `handleFinder` 改回 `true`。GUI 对话框写明这一点，并注明
+  「每次启动嗅探都会自动复查」；多处配置（多账号/旧包目录）一并处理并显示数量。
+  守卫：G7/G8。
+
+## P86 ★★★★★ 系统代理被「自己」污染 → 整台电脑断网，且「恢复网络代理」越点越坏（v3.4.18）
+
+**现象**
+
+抓取收工后系统代理停在 `ProxyEnable=1 / ProxyServer=127.0.0.1:8899`，
+而 8899 **没有任何进程监听** —— 浏览器、微信、所有走系统代理的程序
+全部超时。用户视角是「电脑突然上不了网」，绝不会想到是抓取工具干的。
+更坏的是点【恢复网络代理】也没用：它把 8899 又写回去了。
+
+**真因（2026-11-24 本机实证）**
+
+快照被**自己**污染。典型序列：
+
+| 步 | 发生什么 | 注册表 | proxy_backup.json |
+|---|---|---|---|
+| ① | 点「启动嗅探」 | 7897（用户 Clash）→ 8899 | `{server: 127.0.0.1:7897}` ✅ |
+| ② | 进程被强杀 / 崩溃，atexit 不执行 | 停在 8899 | 仍是 7897 |
+| ③ | 再次「启动嗅探」 | 8899 → 8899 | **被覆盖成 `{server: 127.0.0.1:8899}`** ❌ |
+| ④ | 点【恢复网络代理】 | 8899（"原状"就是 8899） | — |
+
+`save_proxy_backup()` 无条件用"当前状态"覆盖旧快照，而"当前状态"此时
+就是己方地址。内存里的 `_was_server` 同理：`_setup_windows()` 把
+8899 记成"用户原代理"，`cleanup()` 再原样写回。
+
+**解法（四道防线，都是判"这个地址是不是我自己"）**
+
+```python
+is_self_addr(server)        # host ∈ {127.0.0.1, localhost, ::1} 且 port == 8899
+snapshot_is_poisoned(st)    # st.server 是己方地址，或 st.poisoned 为真
+```
+
+1. `save_proxy_backup()`：当前已是己方地址 + 磁盘上已有干净快照 →
+   **不覆盖**（保住真原件）；没有干净快照 → 写 `poisoned: true`，
+   让恢复走"兜底关闭"。
+2. `restore_proxy()`：快照是己方地址/poisoned → **不恢复**，
+   改为 `ProxyEnable=0` 并清空 `ProxyServer`，同时明确告诉用户
+   「你原来的 Clash/VPN 请自己去重开」。
+3. `ProxyManager.cleanup()` / `_setup_windows()`：读到己方地址时
+   不记成"原状"，清理时按"原来没有代理"处理（关闭 + 清空）。
+4. `stale_self_proxy()`：**启动时**查一次「代理指着 8899 但端口没人听」，
+   命中就弹窗 + 日志，直接告诉用户点【恢复网络代理】。
+
+**为什么必须清空 ProxyServer 而不是只关 ProxyEnable**
+
+关掉之后 8899 不生效，但 Windows「设置 → 网络 → 代理」里还写着
+`127.0.0.1:8899`，用户会认为是我们给他设了个代理；下次他自己打开
+"使用代理服务器"就直接踩回坑里。
+
+**边界（照实说）**
+
+- 一旦原件快照被旧版本覆盖过，**用户原来的代理端口已无从得知**
+  （本机是 7897，但代码不能假设任何人的 Clash 端口）。所以这种情况
+  只能"关闭代理 + 提示用户自己去 Clash/VPN 里重开"，不能替他猜。
+- 该判据只认本工具自己的 `host:port`（默认 `127.0.0.1:8899`），
+  不会误伤用户的 `127.0.0.1:7897` 这类真实代理（有用例 A5 锁着）。
+
+**守卫**
+
+`tests/verify_v3418_proxy_selfrecover.py`（31 项）：全程注入**假 winreg**，
+一个字节都不碰真实注册表；覆盖保存不覆盖原件、poisoned 标记、
+四种恢复分支、cleanup/_setup_windows、以及"防线有没有真的接线"。

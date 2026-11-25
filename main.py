@@ -391,6 +391,66 @@ def run_selftest_threaded(args):
         logger.warn("引擎线程收尾超时（不影响自检结论）")
 
 
+def run_wx42(action: str) -> int:
+    """微信 4.2 兼容：视频号 liteapp 渲染开关（v3.4.18）。
+
+    action: status | fix | revert
+    """
+    from sphdl import wx42fix as F
+
+    st = F.status()
+    if action == "status":
+        print("微信 4.2 视频号渲染开关")
+        print("-" * 58)
+        print(f"  适用：{'是' if st['applies'] else '否'}")
+        print(f"  当前：{'小程序(liteapp)渲染' if st['liteapp'] else '网页渲染'}")
+        for it in st["configs"]:
+            print(f"  配置：{it['path']}")
+            print(f"        handleFinder={it['flag']}"
+                  f"  备份={it['backup'] or '(无)'}")
+        print(f"  说明：{st['note']}")
+        return 0
+
+    if action == "fix":
+        res = F.apply_fix()
+        for p in res["changed"]:
+            print(f"[OK]   已切回网页渲染：{p}")
+        for p in res["already"]:
+            print(f"[SKIP] 本来就是 false：{p}")
+        for b in res["backups"]:
+            print(f"[OK]   原件已备份：{b}")
+        for e in res["errors"]:
+            print(f"[FAIL] {e}")
+        if res["changed"]:
+            print("\n⚠ 需要完全退出微信再重新登录才生效（微信只在启动时读该开关）。")
+            if F.wechat_running():
+                print("   检测到微信正在运行 —— 请托盘右键 → 退出，然后重新打开。")
+        return 0 if res["changed"] or res["already"] else 1
+
+    res = F.revert_fix()
+    for p in res["reverted"]:
+        print(f"[OK]   已还原为微信默认：{p}")
+    for p in res["skipped"]:
+        print(f"[SKIP] 没有备份（说明是原样，无需还原）：{p}")
+    for e in res["errors"]:
+        print(f"[FAIL] {e}")
+    if res["reverted"]:
+        print("\n⚠ 重启微信后，视频号会回到小程序渲染（本工具就抓不到了）。")
+    return 0 if res["reverted"] or res["skipped"] else 1
+
+
+def run_selftest_wx42() -> int:
+    """4.2 兼容模块自检（离线，不碰真实微信数据）。"""
+    from sphdl import wx42fix as F
+
+    bad = 0
+    for name, ok, detail in F.selftest():
+        print(f"{'[PASS]' if ok else '[FAIL]'} {name} {detail}".rstrip())
+        bad += 0 if ok else 1
+    print("4.2 兼容自检:", "ALL PASS" if not bad else f"{bad} 项失败")
+    return 0 if not bad else 1
+
+
 def run_sniff(args):
     """嗅探模式：mitmproxy 代理 + 系统代理 + 微信流量捕获"""
     import asyncio
@@ -593,6 +653,14 @@ def main():
     ap.add_argument("--selftest-xiaoe", action="store_true",
                     help="小鹅通自检：验证模块已打进包 + 纯函数正确"
                          "（联网解析需配合 --online）")
+    ap.add_argument("--wx42-status", action="store_true",
+                    help="微信 4.2 兼容：查看视频号当前是 liteapp 还是网页渲染")
+    ap.add_argument("--wx42-fix", action="store_true",
+                    help="微信 4.2 兼容：关闭 liteapp 渲染（切回网页，改前自动备份）")
+    ap.add_argument("--wx42-revert", action="store_true",
+                    help="微信 4.2 兼容：用备份还原微信配置")
+    ap.add_argument("--selftest-wx42", action="store_true",
+                    help="微信 4.2 兼容自检：离线验证 读/改/备份/幂等/回滚")
     ap.add_argument("-v", "--verbose", action="store_true", help="调试输出")
     args = ap.parse_args()
 
@@ -669,6 +737,14 @@ def main():
         run_selftest_license(args)
     elif getattr(args, "selftest_xiaoe", False):
         sys.exit(run_selftest_xiaoe(args))
+    elif getattr(args, "selftest_wx42", False):
+        sys.exit(run_selftest_wx42())
+    elif getattr(args, "wx42_fix", False):
+        sys.exit(run_wx42("fix"))
+    elif getattr(args, "wx42_revert", False):
+        sys.exit(run_wx42("revert"))
+    elif getattr(args, "wx42_status", False):
+        sys.exit(run_wx42("status"))
     elif args.paste or args.paste_text:
         run_paste(args)
     else:

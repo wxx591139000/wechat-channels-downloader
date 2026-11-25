@@ -40,7 +40,7 @@ sphdl 发布脚本：自动升版本（三位语义化 X.Y.Z）→ 构建冻结�
   - 保留旧版本：dist/vX.Y.Z/ 与 dist/*-win64-portable.zip 一律不删；
     目标版本产物已存在则拒绝（--force 才覆盖）
   - 分享版 zip 默认放 dist/，内容白名单（exe + _internal + install-cert.bat
-    + 使用说明.txt），绝不含 config/records/logs/downloads 等本机数据
+    + 用户使用说明.txt），绝不含 config/records/logs/downloads 等本机数据
   - 构建后 PII 扫描（本机路径/用户名/邮箱/手机号），命中即中止
 """
 import argparse
@@ -79,7 +79,7 @@ ZIP_SUFFIX = "-win64-portable.zip"
 
 # 分享 zip 白名单：只打包这些内容（其余一律不带，防本机数据泄漏）
 ZIP_INCLUDE = {"多平台视频下载器.exe", "_internal", "install-cert.bat",
-               "使用说明.txt", "诊断-双击我.bat",
+               "用户使用说明.txt", "诊断-双击我.bat",
                # ★ v2.2.19：CA 证书手动安装 SOP（客户要求随包提供）
                "CA证书手动安装SOP.pdf"}
 
@@ -340,7 +340,7 @@ def stage_user_scripts(out_dir: Path):
     """把用户要双击的 .bat 拷到**解压目录顶层**（v2.1.2）。
 
     ★ 为什么需要：这两个脚本通过 spec 的 datas 进的是 _internal/，
-      用户解压后只看到 exe 和 使用说明.txt，**根本找不到诊断/装证书脚本**。
+      用户解压后只看到 exe 和 用户使用说明.txt，**根本找不到诊断/装证书脚本**。
       证书向导由程序自动拉起（能找到 _internal），但"诊断-双击我.bat"
       必须能被用户自己双击，所以要在顶层放一份。
     """
@@ -400,7 +400,8 @@ _USAGE_BANNED = (
 
 def lint_usage_doc(text: str):
     """检查使用说明里是否混入非用户内容。返回 [(行号, 原因, 行内容)]。"""
-    _title_rx = re.compile(r"^多平台视频下载器\s+v\d+\.\d+\.\d+\s*·\s*使用说明$")
+    _title_rx = re.compile(
+        r"^多平台视频下载器\s+v\d+\.\d+\.\d+\s*·\s*(?:用户)?使用说明$")
     bad = []
     for i, line in enumerate(text.splitlines(), 1):
         if _title_rx.match(line.strip()):   # 标题行的版本号是本版号，正常
@@ -413,7 +414,7 @@ def lint_usage_doc(text: str):
 
 
 def stage_usage_instructions(out_dir: Path, v: tuple):
-    """把最新 usage_instructions_v*.txt 拷为 使用说明.txt，并更新版本号。
+    """把最新 usage_instructions_v*.txt 拷为 用户使用说明.txt，并更新版本号。
 
     ★ 只在**标题行**替换版本号（count=1）。
       历史实现是无差别全文 re.sub，把正文里所有形如 vX.Y.Z 的字样
@@ -430,14 +431,14 @@ def stage_usage_instructions(out_dir: Path, v: tuple):
     text, n = re.subn(r"(?m)^(多平台视频下载器\s+)v\d+\.\d+\.\d+",
                       rf"\g<1>{vstr}", text, count=1)
     if n == 0:
-        log("  ⚠ 使用说明标题行未找到版本号占位（应为"
-            "「多平台视频下载器 vX.Y.Z · 使用说明」），版本号未更新")
+        log("  ⚠ 用户使用说明标题行未找到版本号占位（应为"
+            "「多平台视频下载器 vX.Y.Z · 用户使用说明」），版本号未更新")
     _bad = lint_usage_doc(text)
     if _bad:
         log(f"  ⚠ 使用说明含 {_bad.__len__()} 处「非用户内容」（建议改掉）：")
         for _ln, _why, _txt in _bad[:6]:
             log(f"      L{_ln} [{_why}] {_txt[:60]}")
-    (out_dir / "使用说明.txt").write_text(text, encoding="utf-8")
+    (out_dir / "用户使用说明.txt").write_text(text, encoding="utf-8")
 
 
 def pii_scan(out_dir: Path):

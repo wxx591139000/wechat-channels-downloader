@@ -46,8 +46,9 @@ import release  # noqa: E402
 print("=" * 74)
 print("U 纯净度（使用说明只写用户用得上的）")
 print("=" * 74)
-check("U1 标题行保留版本号占位", re.match(r"^多平台视频下载器 v\d+\.\d+\.\d+ · 使用说明$",
-                                    TITLE) is not None, TITLE)
+check("U1 标题行保留版本号占位",
+      re.match(r"^多平台视频下载器 v\d+\.\d+\.\d+ · (?:用户)?使用说明$",
+               TITLE) is not None, TITLE)
 bad = release.lint_usage_doc(text)
 check("U2 全文无非用户内容（lint 0 命中）", not bad,
       f"{len(bad)} 处" if bad else "")
@@ -115,10 +116,10 @@ print("=" * 74)
 with tempfile.TemporaryDirectory() as td:
     out = Path(td)
     release.stage_usage_instructions(out, (9, 9, 9))
-    staged = (out / "使用说明.txt").read_text(encoding="utf-8")
+    staged = (out / "用户使用说明.txt").read_text(encoding="utf-8")
 s_lines = staged.splitlines()
 check("S1 标题已换成 v9.9.9",
-      s_lines[TITLE_IDX] == "多平台视频下载器 v9.9.9 · 使用说明",
+      s_lines[TITLE_IDX] == "多平台视频下载器 v9.9.9 · 用户使用说明",
       s_lines[TITLE_IDX])
 check("S2 除标题外正文完全未被改动",
       s_lines[:TITLE_IDX] + s_lines[TITLE_IDX + 1:] == lines[:TITLE_IDX] + lines[TITLE_IDX + 1:])

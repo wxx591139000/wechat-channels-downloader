@@ -136,7 +136,15 @@ def main():
     check("E2 pipeline 点明「内部通道」这个真因", "内部通道" in pipe)
     check("E3 pipeline 给出回退微信版本这条路", "回退" in pipe)
     check("E4 gui 明确写出桌面「没有复制链接」", "没有" in gui and "复制链接" in gui)
-    check("E5 gui native 文案提到内部通道", "内部通道" in gui)
+    # ★ v3.4.18：E5 换了判据，不是放宽。
+    #   v3.4.17 时 native 文案只会说「走内部通道、桌面没复制链接」——因为当时
+    #   确实没有解法。v3.4.18 找到了 handleFinder 开关，native 文案改成讲
+    #   「liteapp 本地渲染 + 拿不到 decode_key」并给出【一键兼容 4.2】。
+    #   守卫的**目的没变**：GUI 必须把真因写给用户、不能只说"没抓到"。
+    check("E5 gui native 文案点明真因（4.2 liteapp 本地渲染 / 拿不到 decode_key）",
+          "liteapp" in gui and "decode_key" in gui)
+    check("E6 gui native 文案给出可点的解法（一键兼容 4.2）",
+          "一键兼容 4.2" in gui)
 
     print("\n== F. 默认不把 finder-preview 响应写盘 ==")
     from sphdl.logger import logger

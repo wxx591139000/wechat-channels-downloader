@@ -1,0 +1,312 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""v3.4.18 守卫：微信 4.2「视频号 liteapp 渲染」开关（wx42fix）。
+
+背景（2026-11-24 真机，微信 4.2.0.13，同一台机器）：
+  4.2 起视频号界面由 **liteapp（半屏小程序）本地包**渲染，`channels.weixin.qq.com`
+  只剩接口上报、不再下发页面 HTML → 钩子没有挂载点 → 拿不到 object_desc 里的
+  decode_key → 只能看到加密分片，下载下来也放不了。
+
+  微信在 liteapp 引擎配置里留了开关：
+    ...\\xworker\\liteapp\\local\\packages\\<pkg>\\engineConfig\\<ver>\\dist\\engineConfig.json
+    {"featureSwitch": {"handleFinder": true, ...}}
+  改成 false 之后视频号**回落成网页渲染**，实测：
+    GET /web/pages/feed?...  200 text/html → 🌉 bridge 钩子已注入 #1
+    🎬 捕获到视频（bridge钩子） → 下载并解密完成（ffprobe: h264+aac 1080x1920）
+    GET /web/pages/home?... 200 text/html → 🌉 bridge 钩子已注入 #2
+
+  所以本版把「改配置」做成产品能力（备份 + 一键 + 可还原），并在
+  页面钩子已注入时**关掉裸流兜底**（裸流没有钥匙，只会产出解密失败的噪音行）。
+
+本测试锁：
+  A. wx42fix 的读写/备份/幂等/回滚/无字段拒绝 —— 全部在临时目录里做，
+     绝不碰真实微信数据
+  B. 假 APPDATA 下的目录发现与 status 判定
+  C. addon：页面钩子已注入时不再收裸流；没注入时仍收（老行为不回退）
+  D. 文案守卫：不再教客户「回退微信 4.1」当唯一出路，必须引导一键兼容
+  E. CLI 入口齐全（--wx42-fix / --wx42-revert / --wx42-status / --selftest-wx42）
+  F. 模块离线自检
+  G. 交付前复查补的 4 处加固（兜底扫描预算 / 先礼貌关闭再强杀 / GBK 解码 /
+     升级后会重新下发的告知）
+
+跑法（在 sphdl/ 下）：
+  ../.venv/Scripts/python.exe tests/verify_v3418_wx42_compat.py
+"""
+import json
+import os
+import stat
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+RESULTS = []
+
+
+def check(name, cond, detail=""):
+    RESULTS.append((name, bool(cond), detail))
+    print(("  [PASS] " if cond else "  [FAIL] ") + name
+          + (f"  {detail}" if detail else ""))
+
+
+def mk_flow(path="/251/20302/stodownload?encfilekey=ABC&token=T",
+            ctype="video/mp4", status=206,
+            host="finder.video.qq.com", body=b"\x00" * 64):
+    from mitmproxy import connection, http
+    from mitmproxy.test import tutils
+    c = connection.Client(peername=("127.0.0.1", 1), sockname=("127.0.0.1", 2))
+    s = connection.Server(address=("1.2.3.4", 443))
+    f = http.HTTPFlow(c, s)
+    f.request = tutils.treq()
+    f.response = tutils.tresp()
+    f.request.host = host
+    f.request.path = path
+    f.request.scheme = "https"
+    f.response.status_code = status
+    f.response.headers["content-type"] = ctype
+    f.response.headers["content-length"] = str(len(body))
+    f.response.content = body
+    return f
+
+
+SAMPLE = (
+    '{\n'
+    '  "featureSwitch": {\n'
+    '    "handleFinder": true,\n'
+    '    "handleFinderLive": false\n'
+    '  },\n'
+    '  "msgAppIdWhiteList": [{"appId": "wxaliteABC"}]\n'
+    '}\n'
+)
+
+
+def fake_tree(base: Path, flag: bool = True) -> Path:
+    """在 base 下伪造一份微信 4.x 目录结构，返回 engineConfig.json 路径。"""
+    d = (base / "Tencent" / "xwechat" / "radium" / "users" / "u1" /
+         "xworker" / "liteapp" / "local" / "packages" / "pkg1" /
+         "engineConfig" / "15" / "dist")
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / "engineConfig.json"
+    p.write_bytes(SAMPLE.replace('"handleFinder": true',
+                                 '"handleFinder": false').encode("utf-8")
+                  if not flag else SAMPLE.encode("utf-8"))
+    return p
+
+
+def main():
+    from sphdl import wx42fix as F
+
+    print("== A. 核心读写：改 / 备份 / 幂等 / 回滚 / 拒绝 ==")
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "engineConfig.json"
+        p.write_bytes(SAMPLE.encode("utf-8"))
+        check("A1 读出 true", F.read_flag(p) is True, str(F.read_flag(p)))
+
+        r = F._write_flag(p, False)
+        check("A2 改成 false", r["ok"] and r["changed"], r["error"])
+        check("A3 读回 false", F.read_flag(p) is False, str(F.read_flag(p)))
+        check("A4 备份存在", bool(r["backup"]) and Path(r["backup"]).is_file(),
+              r["backup"])
+        check("A5 其余字节未动",
+              p.read_bytes() == SAMPLE.replace('"handleFinder": true',
+                                               '"handleFinder": false'
+                                               ).encode("utf-8"),
+              f"{len(p.read_bytes())}B")
+        check("A6 备份内容=原始(可回滚)",
+              Path(r["backup"]).read_bytes() == SAMPLE.encode("utf-8"), "")
+
+        r2 = F._write_flag(p, False)
+        check("A7 幂等（第二次不改）", r2["ok"] and not r2["changed"], "")
+        check("A8 幂等不覆盖已有备份",
+              Path(r["backup"]).read_bytes() == SAMPLE.encode("utf-8"), "")
+
+        # 回滚（走模块函数，而不是手工 copy）
+        p.write_bytes(SAMPLE.encode("utf-8"))   # 复原现场，模拟"用户原样"
+        F._write_flag(p, False)
+        import shutil
+        shutil.copy2(Path(r["backup"]), p)
+        check("A9 回滚后回到 true", F.read_flag(p) is True, "")
+
+        # 没有该字段的文件：必须拒绝，且不改一个字节
+        p2 = Path(td) / "other.json"
+        raw2 = b'{"featureSwitch": {"handleFinderLive": false}}'
+        p2.write_bytes(raw2)
+        r3 = F._write_flag(p2, False)
+        check("A10 无该字段时拒绝", (not r3["ok"]) and "没有" in r3["error"],
+              r3["error"][:36])
+        check("A11 拒绝时文件未动", p2.read_bytes() == raw2, "")
+
+        # 只读文件：必须报错而不是崩
+        p3 = Path(td) / "ro.json"
+        p3.write_bytes(SAMPLE.encode("utf-8"))
+        try:
+            os.chmod(p3, stat.S_IREAD)
+            r4 = F._write_flag(p3, False)
+            check("A12 只读文件不崩且报错", (not r4["ok"]) and bool(r4["error"]),
+                  r4["error"][:40])
+        finally:
+            try:
+                os.chmod(p3, stat.S_IWRITE | stat.S_IREAD)
+            except OSError:
+                pass
+
+        # 坏 JSON：read_flag 必须给 None，不许抛
+        p4 = Path(td) / "broken.json"
+        p4.write_bytes(b"{not json")
+        check("A13 坏 JSON 读回 None", F.read_flag(p4) is None, "")
+
+    print("\n== B. 假 APPDATA 下的发现与状态 ==")
+    _old = {k: os.environ.get(k) for k in ("APPDATA", "LOCALAPPDATA")}
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        p = fake_tree(base, flag=True)
+        os.environ["APPDATA"] = str(base)
+        os.environ["LOCALAPPDATA"] = str(base / "nope")
+        try:
+            found = F.find_configs()
+            check("B1 能找到 engineConfig.json", any(x == p for x in found),
+                  f"{len(found)} 个")
+            st = F.status()
+            check("B2 status.applies=True", st["applies"] is True, "")
+            check("B3 status.liteapp=True（需要改）", st["liteapp"] is True, "")
+            check("B4 有提示语", "liteapp" in st["note"], st["note"][:30])
+            check("B5 summary_line 非空", bool(F.summary_line()), "")
+
+            res = F.apply_fix()
+            check("B6 apply 改了 1 处", len(res["changed"]) == 1,
+                  f"changed={len(res['changed'])} err={res['errors'][:1]}")
+            check("B7 改后文件是 false", F.read_flag(p) is False, "")
+            st2 = F.status()
+            check("B8 改后 status.liteapp=False", st2["liteapp"] is False, "")
+            check("B9 summary_line 变空", F.summary_line() == "", "")
+
+            rv = F.revert_fix()
+            check("B10 revert 还原 1 处", len(rv["reverted"]) == 1,
+                  f"{rv}")
+            check("B11 还原后是 true", F.read_flag(p) is True, "")
+            check("B12 还原后备份已删",
+                  not F.backup_path(p).exists(), "")
+
+            rv2 = F.revert_fix()
+            check("B13 再还原=没有备份可还原（不报错）",
+                  not rv2["reverted"] and not rv2["errors"], "")
+        finally:
+            for k, v in _old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+    print("\n== C. addon：页面钩子已注入时不再收裸流 ==")
+    from sphdl.addon import SphAddon
+
+    def _mk():
+        got = []
+        a = SphAddon(None, auto_download=False,
+                     on_capture=lambda vd, src: got.append((vd, src)))
+        a.natural_capture = False
+        a.bare_capture = True
+        return a, got
+
+    a, got = _mk()
+    a.response(mk_flow())
+    check("C1 页面钩子未注入 → 裸流兜底仍收（老行为保留）", len(got) == 1,
+          f"captured={len(got)}")
+
+    b, got2 = _mk()
+    b.stat_bridge_html = 1              # 模拟：视频号页面 HTML 已注入钩子
+    b.response(mk_flow())
+    check("C2 页面钩子已注入 → 裸流兜底不再收（避免无钥匙噪音）",
+          len(got2) == 0, f"captured={len(got2)}")
+
+    c, got3 = _mk()
+    c.stat_bridge_html = 1
+    c.bare_capture = False
+    c.response(mk_flow())
+    check("C3 关掉裸流兜底时也不收", len(got3) == 0, f"captured={len(got3)}")
+
+    print("\n== D. 文案守卫：不能把「回退 4.1」当唯一出路 ==")
+    gs = (ROOT / "sphdl" / "gui.py").read_text(encoding="utf-8")
+    check("D1 native 弹窗给出【一键兼容 4.2】", "一键兼容 4.2" in gs, "")
+    check("D2 说明里点明 engineConfig.json", "engineConfig.json" in gs, "")
+    check("D3 说明里点明备份后缀 .sphdl-bak", ".sphdl-bak" in gs, "")
+    check("D4 说清「必须重启微信」", "重启微信" in gs, "")
+    check("D5 不再写「唯一可行的是回退 4.1」",
+          "唯一可行的路" not in gs, "")
+    check("D6 引导里有【还原】路径", "还原为微信默认" in gs, "")
+
+    print("\n== E. CLI 入口齐全 ==")
+    ms = (ROOT / "main.py").read_text(encoding="utf-8")
+    for flag in ("--wx42-fix", "--wx42-revert", "--wx42-status",
+                 "--selftest-wx42"):
+        check(f"E1 定义 {flag}", flag in ms, "")
+    check("E2 run_wx42 支持 status/fix/revert",
+          all(k in ms for k in ('run_wx42("fix")', 'run_wx42("revert")',
+                                'run_wx42("status")')), "")
+    check("E3 自检入口可调用", "run_selftest_wx42" in ms, "")
+
+    print("\n== F. 模块自带自检（离线）==")
+    fails = [n for n, ok, _ in F.selftest() if not ok]
+    check("F1 wx42fix.selftest 全绿", not fails, str(fails))
+
+    print("\n== G. 交付前复查补的 4 处加固 ==")
+    wsrc = (ROOT / "sphdl" / "wx42fix.py").read_text(encoding="utf-8")
+    check("G1 兜底递归有扫描预算（时间 + 深度）",
+          "_SCAN_BUDGET_S" in wsrc and "_SCAN_MAX_DEPTH" in wsrc, "")
+    check("G2 兜底递归改用 os.walk（能被预算打断）",
+          "os.walk(" in wsrc and "time.monotonic() > deadline" in wsrc, "")
+
+    # 行为验证：假树里浅层 engineConfig.json 要能找到，超深的要放弃（防假死）
+    import shutil as _sh
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td) / "fakeappdata"
+        wx = base / "Tencent" / "xwechat"
+        shallow = wx / "a" / "b" / "engineConfig.json"
+        shallow.parent.mkdir(parents=True)
+        shallow.write_bytes(b'{"featureSwitch":{"handleFinder":true}}')
+        deep = wx
+        for i in range(F._SCAN_MAX_DEPTH + 4):
+            deep = deep / f"d{i}"
+        deep.mkdir(parents=True)
+        (deep / "engineConfig.json").write_bytes(
+            b'{"featureSwitch":{"handleFinder":true}}')
+        _old = (os.environ.get("APPDATA"), os.environ.get("LOCALAPPDATA"))
+        os.environ["APPDATA"] = str(base)
+        os.environ["LOCALAPPDATA"] = str(base / "none")
+        try:
+            found = [str(p).lower() for p in F.find_configs()]
+        finally:
+            for k, v in zip(("APPDATA", "LOCALAPPDATA"), _old):
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        check("G3 兜底扫描能找到浅层配置",
+              any(str(shallow).lower() == p for p in found), f"{len(found)} 处")
+        check("G4 超深目录被放弃（不会把磁盘扫穿）",
+              not any("d0" in p for p in found), "")
+
+    # ★ 只看 _wx42_try_kill_wechat 这一段：gui.py 里别处（清缓存）也有 taskkill /F
+    _seg = gs.split("def _wx42_try_kill_wechat", 1)[-1].split(
+        "def _wx42_apply", 1)[0]
+    _plain = _seg.find('["taskkill", "/IM", nm]')
+    _force = _seg.find('["taskkill", "/IM", nm, "/F"]')
+    check("G5 退出微信先礼貌关闭再强杀（/F 在后面）",
+          _plain != -1 and _force > _plain, f"plain={_plain} force={_force}")
+    check("G6 进程探测按 GBK 解码（中文 Windows 不会静默变 False）",
+          "_proc_alive" in gs and 'decode("gbk"' in gs, "")
+    check("G7 对话框提示「微信升级后会重新下发配置」",
+          "重新下发" in gs, "")
+    check("G8 多份配置会一并处理并告知用户", "处配置" in gs, "")
+
+    bad = [n for n, ok, _ in RESULTS if not ok]
+    print("\n" + "=" * 60)
+    print(f"共 {len(RESULTS)} 项，失败 {len(bad)} 项"
+          + (f"：{bad}" if bad else "，全绿 ✅"))
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

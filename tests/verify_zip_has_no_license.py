@@ -61,7 +61,7 @@ print("G4 正常文件不被误杀")
 print("=" * 74)
 must_allow = [
     "多平台视频下载器.exe", "_internal/python311.dll",
-    "install-cert.bat", "使用说明.txt", "诊断-双击我.bat",
+    "install-cert.bat", "用户使用说明.txt", "诊断-双击我.bat",
 ]
 for rel in must_allow:
     why = REL._zip_forbidden(PurePosixPath(rel))
