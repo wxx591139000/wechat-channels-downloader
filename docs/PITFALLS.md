@@ -3693,3 +3693,121 @@ snapshot_is_poisoned(st)    # st.server 是己方地址，或 st.poisoned 为真
 `tests/verify_v3418_proxy_selfrecover.py`（31 项）：全程注入**假 winreg**，
 一个字节都不碰真实注册表；覆盖保存不覆盖原件、poisoned 标记、
 四种恢复分支、cleanup/_setup_windows、以及"防线有没有真的接线"。
+
+## P87 ★★★☆☆ 能力升级了、文案没跟上 —— 同一次失败里两句话互相打脸（v3.4.19）
+
+**现象**
+
+v3.4.18 发出后第一次真机跑（视频被加密、缺 `decode_key`），日志区出现两句
+方向完全相反的话：
+
+- 日志（`pipeline.py` 的失败分支）：「唯一可行：把微信回退到 4.1 及更早版本」
+  「这不是本软件的缺陷，是协议层面的封堵」
+- 同一个界面的诊断弹窗：「微信 4.2 把视频号改成 liteapp 渲染 → 点【一键兼容 4.2】」
+
+客户按哪句做？按日志那句就去降级微信，而那条路在 v3.4.18 已经**不必走**了。
+
+**真因**
+
+不是「忘了改一处文案」这么简单，而是**守卫的覆盖面写错了**：
+
+```python
+gs = (ROOT / "sphdl" / "gui.py").read_text()      # D1~D6 全扫这一个文件
+check("D5 不再写「唯一可行的是回退 4.1」", "唯一可行的路" not in gs)
+```
+
+文案守卫只盯 `gui.py`，`pipeline.py` 里那段**用户必然看到**的失败日志
+等于没有守卫。而且 D5 断的是「唯一可行的路」这个字面串，原文写的是
+「唯一可行：①把微信回退到 4.1」，**换一种说法就绕过去了**。
+
+**解法**
+
+1. `pipeline.py` 的失败日志改为指向【🔧 微信 4.2 兼容】并写明
+   「不需要降级微信」，同时说清「若该入口显示不适用来找客服」。
+2. 按本机实况补一句（`_wx42_hint()`）：
+
+   | 本机状态 | 追的那句话 |
+   |---|---|
+   | `handleFinder=true` | 开关还开着 → 点【🔧 微信 4.2 兼容】关掉即可，改前自动备份 |
+   | `handleFinder=false` 却仍缺钥匙 | 多半是**改完没完全退出微信**（只关窗口不重启进程，liteapp 还在跑旧配置） |
+
+   `status()` 要 glob 微信目录，**整进程只探一次并缓存**：一次播放会连续触发
+   多个分片的失败，不能每条都扫一遍盘。
+3. 守卫扩到**全包**：`sphdl/*.py` 逐行扫，判据绑在「降级」上而不是
+   「唯一可行」这个词上（否则会误伤「小程序短剧的唯一可行方式」），
+   并显式豁免注释行与否定说法（「不需要降级微信」正是要教的话）。
+
+**留下的判据**
+
+- 文案守卫必须扫**所有会进用户眼睛的文件**，不是「主界面那个文件」。
+- 断字面串要断**语义**：同一个意思有十种写法，最少也要覆盖
+  `回退…4.1` / `4.1…回退` / `降级…微信` 三种语序，并允许否定豁免。
+- 一处能力上线后，全仓搜一遍它的**旧结论**（`grep 回退\|降级\|封堵`），
+  比读代码快得多。
+
+**守卫**：`tests/verify_v3418_wx42_compat.py` D7~D10（全包扫描 + pipeline 引导），
+用例 50 → 54。
+
+## P88 ★★★★★ 微信 4.2 的第二条路：不碰配置，给 LiteApp 的 SDK 追加运行时（v3.4.19）
+
+**背景**
+
+P85 的解法是改微信自己的 `engineConfig.json`（`featureSwitch.handleFinder=false`），
+有效但有代价：微信升级会重新下发，客户得再来一次；用户也不喜欢「被改配置」。
+
+上游 `ltaoo/wx_channels_download` 在 2026-11-23 合并了 PR #611（commit `faf36a3`），
+走的是另一条路：**不改配置，直接给 LiteApp 的运行时打补丁**。
+
+**上游的关键观察（照抄判据，不抄代码）**
+
+| 事实 | 值 |
+|---|---|
+| LiteApp 页面 origin | `https://liteapp.weixin.qq.com` |
+| LiteApp 页面路径 | `/a/finder/wxalite<hash>/...` |
+| SDK 请求 | `res.wx.qq.com` + `^/t/wx_fed/cdn_libs/res/libpag/[^/]+/libpag(?:\.min)?\.js$` |
+| 业务 API 所在 | webpack 模块（`window.webpackChunk`）+ `#app.__vue_app__` |
+| 取视频的方法 | `finderGetCommentDetail` / `finderPcFlow` / `finderGetRecommend` … |
+| 数据位置 | `result.data.object`（内含 `objectDesc`，也就有 key） |
+
+**为什么这条能成**
+
+SDK 是**外部 JS**，经过代理、响应体可写；而页面本身是本地包，改不动。
+于是：SDK 响应末尾追加一个自执行函数 → 它在 LiteApp 页面里跑 →
+包住那几个 API 方法 → 拿到结果就 POST 回代理（挂在 `res.wx.qq.com`
+的假路径上，响应头由我们伪造）。
+
+**我们融合了什么**
+
+- 注入点、SDK 正则、「只包不改」的包装方式、通过 `res.wx.qq.com` 回传的套路。
+- 数据回传后**复用原有 objectDesc 解析器**：`{"objectDesc": {...}}` 直接喂给
+  `iter_object_desc_entries` → `extract_from_object_desc` → 下载 + Isaac64 解密，
+  一行解析代码都没重写。
+
+**我们没融合什么（以及为什么）**
+
+上游那套完整前端（runtime.js + components.js + 项目资源 bootstrap）是为了
+**在微信界面里画一个下载按钮**，几万行。我们的界面是自己的 Tk，
+只需要数据，不需要在微信里画 UI —— 少抄这部分，风险少一个数量级。
+
+**四个必须踩准的细节（每条都有守卫）**
+
+1. **追加不是替换**：SDK 是压缩过的第三方 JS，正则替换会把页面搞白；
+   追加最坏结果只是「钩子没生效」。守卫：`B1/B2`。
+2. **必须重算长度 + 去 ETag + `no-store`**：否则第二天命中缓存，
+   钩子消失，表现像「昨天好好的今天又抓不到」。守卫：`B3/B4/B5`。
+3. **CORS 只放行 `liteapp.weixin.qq.com`**：不放行 → fetch 静默 reject，
+   日志里「注入成功、零数据」，最难查。守卫：`D2/D3`。
+4. **条件请求要剥掉**：SDK 带 `If-None-Match` 会被回 304（无 body），
+   没 body 就没地方追加。守卫：`E1/E2`。
+
+**边界（照实说）**
+
+- 微信改 webpack 结构或方法名 → 包装失败，JS 静默 `giveup`，日志只有 debug 行。
+  所以 **`handleFinder=false` 保留为兜底**，两条路并存，启动嗅探时一起告知。
+- LiteApp 的 feed 结构若哪天不再带 `objectDesc`，回传会落 `liteapp_payload.jsonl`
+  （`SPHDL_DEBUG=1`），据此再适配 —— 不猜测、不硬编码。
+- 没在真机 LiteApp 上验过「下载按钮」那部分（我们本来就不画按钮），
+  只验了「SDK 注入 + 回传 + 捕获 + 带出 url/decode_key」这条数据链。
+
+**守卫**：`tests/verify_v3420_liteapp_hook.py`（24 项，离线构造 mitmproxy flow，
+不联网；用真实 fixture 的 objectDesc 走通整条捕获链）。

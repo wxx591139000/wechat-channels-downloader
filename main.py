@@ -451,6 +451,18 @@ def run_selftest_wx42() -> int:
     return 0 if not bad else 1
 
 
+def run_selftest_liteapp() -> int:
+    """LiteApp（微信 4.2 小程序渲染）注入自检（离线，不联网）。"""
+    from sphdl import liteapp as L
+
+    bad = 0
+    for name, ok, detail in L.selftest():
+        print(f"{'[PASS]' if ok else '[FAIL]'} {name} {detail}".rstrip())
+        bad += 0 if ok else 1
+    print("LiteApp 注入自检:", "ALL PASS" if not bad else f"{bad} 项失败")
+    return 0 if not bad else 1
+
+
 def run_sniff(args):
     """嗅探模式：mitmproxy 代理 + 系统代理 + 微信流量捕获"""
     import asyncio
@@ -659,6 +671,8 @@ def main():
                     help="微信 4.2 兼容：关闭 liteapp 渲染（切回网页，改前自动备份）")
     ap.add_argument("--wx42-revert", action="store_true",
                     help="微信 4.2 兼容：用备份还原微信配置")
+    ap.add_argument("--selftest-liteapp", action="store_true",
+                    help="LiteApp 注入自检：离线验证 SDK 路径/追加/幂等/CORS")
     ap.add_argument("--selftest-wx42", action="store_true",
                     help="微信 4.2 兼容自检：离线验证 读/改/备份/幂等/回滚")
     ap.add_argument("-v", "--verbose", action="store_true", help="调试输出")
@@ -737,6 +751,8 @@ def main():
         run_selftest_license(args)
     elif getattr(args, "selftest_xiaoe", False):
         sys.exit(run_selftest_xiaoe(args))
+    elif getattr(args, "selftest_liteapp", False):
+        sys.exit(run_selftest_liteapp())
     elif getattr(args, "selftest_wx42", False):
         sys.exit(run_selftest_wx42())
     elif getattr(args, "wx42_fix", False):

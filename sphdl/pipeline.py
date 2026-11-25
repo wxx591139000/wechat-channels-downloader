@@ -17,6 +17,36 @@ from .logger import logger
 from .util import mask_url
 
 
+_WX42_HINT = {"done": False, "text": ""}
+
+
+def _wx42_hint() -> str:
+    """（v3.4.19）加密无钥匙时补一句「本机到底要不要关那个开关」。
+
+    只在同一进程里探一次：status() 要 glob 微信目录，失败分支可能连续触发
+    （一次播放好几个分片），没必要每次都扫一遍盘。
+    """
+    if _WX42_HINT["done"]:
+        return _WX42_HINT["text"]
+    _WX42_HINT["done"] = True
+    try:
+        from . import wx42fix as _w42
+        st = _w42.status()
+        if st.get("needed"):
+            _WX42_HINT["text"] = (
+                "💡 本机检测到：liteapp 渲染开关仍是开着的（handleFinder=true，"
+                f"{len(st.get('configs') or [])} 处配置）—— "
+                "点【🔧 微信 4.2 兼容】→「关闭小程序渲染」即可，改前会自动备份。")
+        elif st.get("applies"):
+            _WX42_HINT["text"] = (
+                "💡 本机已是网页渲染（handleFinder=false）却仍缺钥匙："
+                "多半是**改完之后没有完全退出微信**（托盘右键→退出）——"
+                "只关窗口不重启进程，liteapp 还在跑旧配置。")
+    except Exception:                                 # noqa: BLE001
+        _WX42_HINT["text"] = ""
+    return _WX42_HINT["text"]
+
+
 def sanitize_name(name: str) -> str:
     """清理文件名中的非法字符"""
     name = re.sub(r'[\\/:*?"<>|\r\n\t]', "", name).strip()
@@ -257,22 +287,30 @@ class Pipeline:
                 #   decode_key 只在网页版 API 的 object_desc 里，原生播放拿不到。
                 #   这种情况必须**明说原因**，不能假装下载成功。
                 if is_encrypted(head):
+                    # ★ v3.4.19：这段文案在 v3.4.16 写死了「只能回退微信 4.1」，
+                    #   v3.4.18 已经证明有开关能一键切回网页渲染（P85），
+                    #   但这段日志没跟着改 —— 用户在同一个日志窗口里会先看到
+                    #   「建议降级微信」，再看到界面另一处的「一键兼容 4.2」，
+                    #   两句话互相打脸。文案是产品的一部分，必须跟能力同步。
                     logger.error(
                         "视频是加密的，但没有解密钥匙（decode_key）—— 保存下来也无法播放。"
-                        "微信 4.2 的视频号走原生播放：媒体地址和解密钥匙由微信内部通道下发，"
-                        "**全程不出现在 HTTP 上**（实测：分享页 `/finder-preview/pages/sph` "
-                        "是网页，但它的 get_feed_info 只回描述/点赞数，没有 media；"
-                        "decode_key 由 native 经 JSBridge 交给页面）。所以代理抓不到钥匙，"
-                        "这不是本软件的缺陷，是协议层面的封堵。"
-                        "可行做法：①把微信回退到 4.1 及更早版本（那时视频号是网页版，"
-                        "decode_key 随 object_desc 走网络，本软件可直接抓）；"
-                        "②用手机端另存/其它导出工具拿到成片。")
+                        "微信 4.2 起视频号界面改由 liteapp（半屏小程序）**本地包**渲染，"
+                        "页面 HTML 不再走网络，key 只在网页版 object_desc 里，所以抓不到。"
+                        "★ 解法（已实测能下载+解密，**不需要降级微信**）："
+                        "点界面顶部「❓ 用户使用说明」→ 窗口左下角【🔧 微信 4.2 兼容】"
+                        "→「关闭小程序渲染」，然后**完全退出微信**（托盘右键→退出）"
+                        "再重新登录，重新打开视频号播放即可。"
+                        "若该窗口显示「不适用」，说明本机不是 liteapp 渲染模式，"
+                        "请把日志发给客服。")
+                    _hint = _wx42_hint()
+                    if _hint:
+                        logger.warn(_hint)
                     try:
                         raw.unlink(missing_ok=True)
                     except Exception:                        # noqa: BLE001
                         pass
                     self._emit("failed", vd,
-                               "视频加密且缺少解码钥匙（微信 4.2 原生播放）")
+                               "视频加密且缺少解码钥匙（微信 4.2 小程序渲染）")
                     return
                 raw.replace(final)
                 logger.ok(f"下载完成（无需解密）: {final}  ({final.stat().st_size / 1024 / 1024:.1f} MB)")

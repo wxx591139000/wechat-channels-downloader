@@ -32,6 +32,79 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from tkinter import font as tkfont
 
+
+def no_md(s):
+    """去掉 markdown 粗体标记（v3.4.19）。
+
+    Tk 的 Label / Text / 消息框都不认 `**`，原样显示就是两个星号 ——
+    文案里写 `**微信没有重启**` 想强调，用户看到的却是「· **微信没有重启**」。
+    统一在这里收口，界面上任何地方都不该再出现字面星号。
+    （说明窗口是例外：它用 Text + 字体 tag 做成**真粗体**，不需要去标记。）
+    """
+    return s.replace("**", "") if isinstance(s, str) and "**" in s else s
+
+
+def Lbl(parent, **kw):
+    """`tk.Label` 的薄包装：去掉粗体标记再交给 Tk。
+
+    全包 68 处 `tk.Label` 统一走这里，避免「新加的弹窗忘了处理」。
+    想真加粗得用 Text + 字体 tag（「用户使用说明」窗口已这么做）。
+    """
+    if "text" in kw:
+        kw["text"] = no_md(kw["text"])
+    return tk.Label(parent, **kw)
+
+
+class _MsgBox:
+    """messagebox 的包装：发出去之前去掉粗体标记。
+
+    Windows 消息框把 `**` 原样画出来，弹窗里出现星号比不加粗更难看。
+    只包装带文本的函数，其余属性原样透传。
+    """
+
+    _TEXT_FNS = ("showinfo", "showwarning", "showerror", "askyesno",
+                 "askquestion", "askokcancel", "askretrycancel",
+                 "askyesnocancel")
+
+    def __getattr__(self, name):
+        fn = getattr(messagebox, name)
+        if name not in self._TEXT_FNS:
+            return fn
+
+        def _call(*args, **kw):
+            args = tuple(no_md(x) for x in args)
+            for _k, _v in list(kw.items()):
+                kw[_k] = no_md(_v)
+            return fn(*args, **kw)
+
+        return _call
+
+
+mb = _MsgBox()
+
+
+def insert_md(txt, text):
+    """把带 `**粗体**` 的文案插进 tk.Text，并渲染成**真粗体**（v3.4.19）。
+
+    Windows 上 "Microsoft YaHei UI" 没有独立 bold 字重（见列表区那处踩坑），
+    必须显式给 `tkfont.Font(weight="bold")`；而字体对象被 GC 掉后 tag 会失效，
+    所以挂在 widget 上保命。任何一步失败就退化成「去掉标记的纯文本」——
+    宁可没有加粗，也不能让用户看到字面星号。
+    """
+    txt.delete("1.0", "end")
+    try:
+        _f = tkfont.Font(family="Microsoft YaHei UI", size=10, weight="bold")
+        txt._md_bold_font = _f                 # 防 GC（tag 只存字体名）
+        txt.tag_configure("md_b", font=_f)
+        for _i, _seg in enumerate(text.split("**")):
+            if _seg:
+                txt.insert("end", _seg, ("md_b",) if _i % 2 else ())
+        return True
+    except Exception:                          # noqa: BLE001
+        txt.delete("1.0", "end")
+        txt.insert("end", no_md(text))
+        return False
+
 # 应用主目录（开发=sphdl/，冻结打包=exe 所在目录 → 便携布局）
 if getattr(sys, "frozen", False):
     BASE_DIR = Path(sys.executable).resolve().parent
@@ -95,9 +168,13 @@ GUIDE_TEXT = """\
 下完到下载目录取 MP4；用完点「■ 停止嗅探」自动恢复网络代理。
 抓不到？看文末【抓不到视频怎么查】。微信 4.2 用户先看下面这条 ↓
 
-⚠ 微信 4.2 用户必看：视频号改成了「小程序本地渲染」，页面不走网络，
-   工具抓不到。点「❓ 用户使用说明」窗口左下角的【🔧 微信 4.2 兼容】
-   → 按提示重启微信，然后重新打开视频号播放即可。
+⚠ 微信 4.2 用户必看：视频号改成了「小程序本地渲染」，页面不走网络。
+   工具现在有**两条路**，先试第一条，不用改微信任何设置：
+   ① 自动：直接「启动嗅探」→ 正常进视频号播放。
+      日志里出现「🛰️ LiteApp 钩子已就绪」就说明这条路通了。
+   ② 兜底：若播放了还是没有记录，点「❓ 用户使用说明」窗口左下角的
+      【🔧 微信 4.2 兼容】→「关闭小程序渲染」→ 按提示重启微信，
+      再重新打开视频号播放（改前自动备份，可一键还原）。
 
 ════════ 详细说明 ════════
 【快速上手 · 约 2 分钟】
@@ -234,7 +311,7 @@ class ToolTip:
             top = tk.Toplevel(self.widget)
             top.wm_overrideredirect(True)
             top.wm_geometry(f"+{x}+{y}")
-            tk.Label(top, text=self.text, justify="left",
+            Lbl(top, text=self.text, justify="left",
                      bg="#fffbe6", fg="#1f2937", relief="solid", bd=1,
                      padx=10, pady=8, font=("Microsoft YaHei UI", 9),
                      wraplength=430).pack()
@@ -336,7 +413,7 @@ class RowTip:
                 top.attributes("-topmost", True)
             except Exception:
                 pass
-            tk.Label(top, text=text, justify="left", bg="#fffbe6",
+            Lbl(top, text=text, justify="left", bg="#fffbe6",
                      fg="#1f2937", relief="solid", bd=1, padx=10, pady=7,
                      font=("Microsoft YaHei UI", 9),
                      wraplength=self.wraplength).pack()
@@ -1511,7 +1588,7 @@ class App:
             try:
                 self.push_log("warn", "⚠ " + _cerr)
                 # 延迟一点弹窗，等主窗口画完再弹（否则弹窗可能跑到主窗后面）
-                self.root.after(600, lambda m=_cerr: messagebox.showwarning(
+                self.root.after(600, lambda m=_cerr: mb.showwarning(
                     "配置文件异常",
                     m + "\n\n"
                     "当前配置路径：\n"
@@ -1536,7 +1613,7 @@ class App:
                       "浏览器/微信现在应该上不了网。点【恢复网络代理】即可修好"
                       "（不会动你的聊天记录和下载文件）。")
                 self.push_log("warn", _m)
-                self.root.after(900, lambda m=_m: messagebox.showwarning(
+                self.root.after(900, lambda m=_m: mb.showwarning(
                     "系统代理没有还原", m + "\n\n"
                     "原因：上一次抓取时程序被强制结束/崩溃，来不及还原代理。\n"
                     "你自己的 Clash/VPN 需要到它自己的界面里重新开启。",
@@ -1829,7 +1906,7 @@ class App:
         换码**立即生效、无需重启**：激活后直接刷新列表上限与界面状态。
         """
         if self.cfg.locked_max_records is not None:
-            messagebox.showinfo(
+            mb.showinfo(
                 "无需授权",
                 f"本版本档位已由发布方预置为「{config.label_of(self.cfg.locked_max_records)}」，"
                 "无需（也不能）输入授权码。")
@@ -1848,15 +1925,15 @@ class App:
         source = self._tier_source_text()
 
         # ---- 当前状态区 ----
-        ttk.Label(pad, text="当前档位：", font=("Microsoft YaHei UI", 9)).grid(
+        tLbl(pad, text="当前档位：", font=("Microsoft YaHei UI", 9)).grid(
             row=0, column=0, sticky="e", pady=(0, 2))
-        ttk.Label(pad, text=cur_label,
+        tLbl(pad, text=cur_label,
                   font=("Microsoft YaHei UI", 10, "bold"),
                   foreground="#0f766e").grid(row=0, column=1, columnspan=3,
                                              sticky="w", pady=(0, 2))
-        ttk.Label(pad, text="授权状态：").grid(row=1, column=0, sticky="e",
+        tLbl(pad, text="授权状态：").grid(row=1, column=0, sticky="e",
                                                pady=(0, 2))
-        ttk.Label(pad, text=source, foreground="#374151").grid(
+        tLbl(pad, text=source, foreground="#374151").grid(
             row=1, column=1, columnspan=3, sticky="w", pady=(0, 2))
 
         # ---- 功能授权（v2.0.19 起；★ v2.6.3 加抖音 + 点赞增强包）----
@@ -1885,11 +1962,11 @@ class App:
         feat_row = ttk.Frame(pad)
         feat_row.grid(row=1, column=2, columnspan=2, sticky="w",
                       padx=(12, 0), pady=(0, 2))
-        ttk.Label(feat_row, text="功能：", foreground="#6b7280",
+        tLbl(feat_row, text="功能：", foreground="#6b7280",
                   font=("Microsoft YaHei UI", 8)).pack(side="left")
 
         def _feat(txt, on, tip, buy=None):
-            lb = ttk.Label(
+            lb = tLbl(
                 feat_row, text=txt + ("√" if on else "✗"),
                 foreground="#0f766e" if on else "#b91c1c",
                 font=("Microsoft YaHei UI", 8, "bold" if not on else "normal"))
@@ -1899,7 +1976,7 @@ class App:
             if not on and buy:
                 def _click(_e=None, _t=txt, _b=buy):
                     try:
-                        messagebox.showinfo(
+                        mb.showinfo(
                             f"{_t}（未授权）",
                             _b + "\n\n激活方法：\n"
                             "  在本页下方输入框粘贴授权码 → 点【激活】，立即生效。\n"
@@ -1910,7 +1987,7 @@ class App:
                 lb.bind("<Button-1>", _click)
             return lb
 
-        ttk.Label(feat_row, text="视频号" + ("√" if _has_vc else "✗"),
+        tLbl(feat_row, text="视频号" + ("√" if _has_vc else "✗"),
                   foreground="#0f766e" if _has_vc else "#9ca3af",
                   font=("Microsoft YaHei UI", 8)).pack(side="left")
         _feat("公众号视频", _has_mp,
@@ -1970,9 +2047,9 @@ class App:
         except Exception:
             _dev_txt = "（读取失败）"
             _tok = ""
-        ttk.Label(pad, text="本机设备码：").grid(row=2, column=0, sticky="e",
+        tLbl(pad, text="本机设备码：").grid(row=2, column=0, sticky="e",
                                             pady=(0, 4))
-        tk.Label(pad, text=_dev_txt, fg="#1e3a5f",
+        Lbl(pad, text=_dev_txt, fg="#1e3a5f",
                  font=("Consolas", 11, "bold")).grid(
             row=2, column=1, sticky="w", pady=(0, 4))
 
@@ -1998,16 +2075,16 @@ class App:
         except Exception:
             _tok = ""
         if _tok:
-            tk.Label(pad, text=f"（绑定串 {_tok}）", fg="#9ca3af",
+            Lbl(pad, text=f"（绑定串 {_tok}）", fg="#9ca3af",
                      font=("Consolas", 9)).grid(
                 row=2, column=3, sticky="w", padx=(6, 0), pady=(0, 4))
         else:
-            ttk.Label(pad, text="（购买设备绑定版时需发给发布方；普通版可忽略）",
+            tLbl(pad, text="（购买设备绑定版时需发给发布方；普通版可忽略）",
                       foreground="#9ca3af").grid(row=2, column=3, sticky="w",
                                                   padx=(6, 0), pady=(0, 4))
 
         # ---- 当前授权码 ----
-        ttk.Label(pad, text="当前授权码：").grid(row=3, column=0, sticky="e",
+        tLbl(pad, text="当前授权码：").grid(row=3, column=0, sticky="e",
                                                  pady=(0, 8))
         code_shown = (info["code"] if info else
                       (getattr(self.cfg, "license_code", "") or "（未输入）"))
@@ -2020,10 +2097,10 @@ class App:
             row=4, column=0, columnspan=4, sticky="we", pady=(2, 10))
 
         # ---- 更换授权码区 ----
-        ttk.Label(pad, text="更换授权码：",
+        tLbl(pad, text="更换授权码：",
                   font=("Microsoft YaHei UI", 9, "bold")).grid(
             row=5, column=0, columnspan=4, sticky="w", pady=(0, 4))
-        ttk.Label(pad, text="把发布方发来的授权码粘到下面，点「激活」立即生效"
+        tLbl(pad, text="把发布方发来的授权码粘到下面，点「激活」立即生效"
                            "（无需重启）：",
                   foreground="#6b7280", wraplength=380, justify="left").grid(
             row=5, column=0, columnspan=4, sticky="w", pady=(0, 4))
@@ -2033,7 +2110,7 @@ class App:
         new_entry.grid(row=6, column=0, columnspan=4, sticky="we", pady=(0, 4))
 
         hint_var = tk.StringVar(value="")
-        hint_lbl = ttk.Label(pad, textvariable=hint_var, foreground="#b91c1c",
+        hint_lbl = tLbl(pad, textvariable=hint_var, foreground="#b91c1c",
                              wraplength=380, justify="left")
         hint_lbl.grid(row=7, column=0, columnspan=4, sticky="w", pady=(0, 8))
 
@@ -2052,7 +2129,7 @@ class App:
             new_label = config.label_of(self.store.max_records)
             hint_var.set("")
             code_var.set(info2["code"])
-            messagebox.showinfo(
+            mb.showinfo(
                 "授权成功",
                 f"授权码已生效（无需重启）。\n\n"
                 f"档位：{old_label}  →  {new_label}\n"
@@ -2077,7 +2154,7 @@ class App:
             hint_var.set("")
 
         def do_clear():
-            if not messagebox.askyesno(
+            if not mb.askyesno(
                     "清除授权",
                     f"确定清除当前授权码吗？\n\n"
                     f"清除后档位回落到默认档（{config.label_of(self.cfg.default_max_records)}），"
@@ -2089,7 +2166,7 @@ class App:
                 code_var.set("（未输入）")
                 new_var.set("")
                 hint_var.set("")
-                messagebox.showinfo("已清除授权",
+                mb.showinfo("已清除授权",
                                     f"档位已回落到 {config.label_of(self.store.max_records)}。",
                                     parent=win)
 
@@ -2144,7 +2221,7 @@ class App:
         if not _ok:
             self.push_log("error", "❌ 该授权码绑定的不是本机：" + _why.replace("\n", " "))
             try:
-                messagebox.showerror(
+                mb.showerror(
                     "授权码与本机不匹配",
                     _why + f"\n\n本机设备码：{_dev or '（读取失败）'}\n\n"
                     "如需在本机使用，请把上面的设备码发给发布方重新绑定。")
@@ -2168,7 +2245,7 @@ class App:
             if not _allowed:
                 self.push_log("error", "❌ " + _lmsg.replace("\n", " "))
                 try:
-                    messagebox.showerror("设备数已达上限", _lmsg)
+                    mb.showerror("设备数已达上限", _lmsg)
                 except Exception:
                     pass
                 return False
@@ -2325,7 +2402,7 @@ class App:
         """
         rids = self._selected_rids()
         if not rids:
-            messagebox.showinfo(
+            mb.showinfo(
                 "提示",
                 "请先在列表里选中视频（可 Ctrl/Shift 多选），再点「⬇ 下载评论」。\n\n"
                 "提示：评论会在你于微信视频号里点开该视频评论区时自动抓取。")
@@ -2341,7 +2418,7 @@ class App:
             else:
                 empty.append(rec)
         if not todo:
-            messagebox.showwarning(
+            mb.showwarning(
                 "没有可导出的评论",
                 f"选中的 {len(rids)} 条视频都还没有抓到评论。\n\n"
                 "评论抓取方式：在微信视频号里点开该视频的评论区、往上翻几页，\n"
@@ -2352,7 +2429,7 @@ class App:
         try:
             out_dir.mkdir(parents=True, exist_ok=True)
         except Exception as e:                      # noqa: BLE001
-            messagebox.showerror("创建目录失败", str(e))
+            mb.showerror("创建目录失败", str(e))
             return
 
         ok, fail = 0, []
@@ -2392,7 +2469,7 @@ class App:
         if fail:
             msg += f"\n失败 {len(fail)} 个：\n" + "\n".join(fail[:5])
         self.push_log("ok", msg.split(chr(10))[0])
-        messagebox.showinfo("下载评论完成", msg)
+        mb.showinfo("下载评论完成", msg)
 
     def _show_comments(self, rid=None):
         """「查看评论」：弹出评论区窗口，风格对齐视频号。
@@ -2406,7 +2483,7 @@ class App:
         if rid is None:
             sel = self._selected_rids()
             if not sel:
-                messagebox.showinfo(
+                mb.showinfo(
                     "提示",
                     "请先在列表里选中一个视频，再点「💬 查看评论」")
                 return
@@ -2438,14 +2515,14 @@ class App:
         # ② 顶部：标题 + 评论数
         head = tk.Frame(win, bg="#ffffff")
         head.pack(fill="x", side="top")
-        tk.Label(head, text=rec.title[:100], bg="#ffffff", fg="#111827",
+        Lbl(head, text=rec.title[:100], bg="#ffffff", fg="#111827",
                  font=("Microsoft YaHei UI", 10, "bold"),
                  wraplength=570, justify="left", anchor="w"
                  ).pack(fill="x", padx=14, pady=(12, 4))
         cnt_txt = f"{total} 条评论" if total > n else f"{n} 条评论"
         if total > n:
             cnt_txt += f"（已捕获 {n} 条，翻评论区可继续抓）"
-        tk.Label(head, text=cnt_txt, bg="#ffffff", fg="#6b7280",
+        Lbl(head, text=cnt_txt, bg="#ffffff", fg="#6b7280",
                  font=("Microsoft YaHei UI", 9), anchor="w"
                  ).pack(fill="x", padx=14, pady=(0, 10))
         tk.Frame(win, bg="#e5e7eb", height=1).pack(fill="x", side="top")
@@ -2481,7 +2558,7 @@ class App:
         canvas.bind("<MouseWheel>", _on_wheel)
 
         if not comments:
-            tk.Label(inner,
+            Lbl(inner,
                      text="还没有抓到这条视频的评论。\n\n"
                           "在微信视频号里点开这条视频的评论区、往上翻几页，\n"
                           "评论会自动出现在这里（不需要下载视频）。",
@@ -2509,22 +2586,22 @@ class App:
                 top.pack(fill="x", padx=8, pady=(7, 1))
                 # 回复的头像小一号、颜色浅一点
                 av_bg = "#07c160" if depth == 0 else "#95de64"
-                tk.Label(top, text=(c.get("nick") or "?")[:1],
+                Lbl(top, text=(c.get("nick") or "?")[:1],
                          bg=av_bg, fg="#ffffff",
                          font=("Microsoft YaHei UI", 8 if depth else 9, "bold"),
                          width=2).pack(side="left", padx=(0, 7))
                 nk = tk.Frame(top, bg=bg)
                 nk.pack(side="left")
-                tk.Label(nk, text=c.get("nick", ""), bg=bg,
+                Lbl(nk, text=c.get("nick", ""), bg=bg,
                          fg="#576b95",
                          font=("Microsoft YaHei UI", 9),
                          anchor="w").pack(anchor="w")
                 if depth > 0:
-                    tk.Label(nk, text=f"回复 · 第{depth}层", bg=bg,
+                    Lbl(nk, text=f"回复 · 第{depth}层", bg=bg,
                              fg="#a0aec0",
                              font=("Microsoft YaHei UI", 7),
                              anchor="w").pack(anchor="w")
-                tk.Label(row, text=c.get("content", ""), bg=bg,
+                Lbl(row, text=c.get("content", ""), bg=bg,
                          fg="#111827",
                          font=("Microsoft YaHei UI", 10 if depth == 0 else 9),
                          wraplength=520 - depth * 22, justify="left", anchor="w"
@@ -2533,12 +2610,12 @@ class App:
                 foot.pack(fill="x", padx=(8 if depth == 0 else 16), pady=(0, 6))
                 tm = c.get("time") or ""
                 if tm:
-                    tk.Label(foot, text=str(tm)[:19], bg=bg,
+                    Lbl(foot, text=str(tm)[:19], bg=bg,
                              fg="#c0c4cc", font=("Microsoft YaHei UI", 8)
                              ).pack(side="left")
                 likes = int(c.get("likes") or 0)
                 if likes:
-                    tk.Label(foot, text=f"👍 {likes}", bg=bg,
+                    Lbl(foot, text=f"👍 {likes}", bg=bg,
                              fg="#9ca3af", font=("Microsoft YaHei UI", 8)
                              ).pack(side="right")
                 # 递归渲染回复
@@ -2556,10 +2633,10 @@ class App:
             try:
                 win.clipboard_clear()
                 win.clipboard_append("\n".join(lines))
-                messagebox.showinfo("已复制", f"已复制 {n} 条评论到剪贴板",
+                mb.showinfo("已复制", f"已复制 {n} 条评论到剪贴板",
                                     parent=win)
             except Exception as e:                  # noqa: BLE001
-                messagebox.showerror("复制失败", str(e), parent=win)
+                mb.showerror("复制失败", str(e), parent=win)
 
         # ★ v2.2.15：复用模块级 _flatten_comments，保证「查看/复制/下载」三处格式一致
         _flatten = _flatten_comments
@@ -2596,9 +2673,9 @@ class App:
                              "-" * 50, ""]
                     lines.extend(_flatten(comments))
                     Path(path).write_text("\n".join(lines), encoding="utf-8")
-                messagebox.showinfo("已导出", f"评论已保存到：\n{path}", parent=win)
+                mb.showinfo("已导出", f"评论已保存到：\n{path}", parent=win)
             except Exception as e:                  # noqa: BLE001
-                messagebox.showerror("导出失败", str(e), parent=win)
+                mb.showerror("导出失败", str(e), parent=win)
 
         ttk.Button(bt, text="💾 导出评论", command=_export
                    ).pack(side="left", padx=(10, 4), pady=9)
@@ -2609,11 +2686,14 @@ class App:
         return win
 
     def push_log(self, level, msg):
+        # ★ v3.4.19：日志区也是 Tk Text，`**` 会原样显示成星号。
+        #   日志是最该干净的地方（客户截图发客服），一处收口全去掉。
+        msg = no_md(msg)
         self.log_q.put((level, msg))
         logger.log_file(level, msg)  # 同步落盘，进程消失也能查到全过程
 
     def _on_log(self, level, msg):
-        self.log_q.put((level, msg))
+        self.log_q.put((level, no_md(msg)))
 
     def _on_capture(self, vd, source):
         """（解析工作线程调用）投递捕获事件。
@@ -2872,7 +2952,9 @@ class App:
         txt = tk.Text(frm, wrap="word", font=("Microsoft YaHei UI", 10),
                       bg="#f8fafc", fg="#111827", relief="flat",
                       padx=12, pady=10, state="normal")
-        txt.insert("1.0", GUIDE_TEXT)
+        # ★ v3.4.19：`**……**` 要变成**真粗体**（Text 支持 tag），
+        #   不再把星号原样甩给用户。
+        insert_md(txt, GUIDE_TEXT)
         txt.config(state="disabled")
         sb = ttk.Scrollbar(frm, orient="vertical", command=txt.yview)
         txt.configure(yscrollcommand=sb.set)
@@ -2920,7 +3002,7 @@ class App:
         bar.pack_propagate(False)
 
         # 左侧：防盗声明（常驻）
-        self.wm_left = tk.Label(
+        self.wm_left = Lbl(
             bar,
             text="🔒  正版授权软件 · 每份授权绑定设备并登记备案 · 严禁转售/破解",
             bg="#1e3a5f", fg="#e8f0f8",
@@ -2929,7 +3011,7 @@ class App:
         self.wm_left.pack(side="left", padx=(10, 0))
 
         # 右侧：授权归属 + 设备码（随授权状态刷新）
-        self.wm_right = tk.Label(
+        self.wm_right = Lbl(
             bar, text="未授权 · 请点「🔑 授权管理」激活",
             bg="#1e3a5f", fg="#ffd54f",
             font=("Microsoft YaHei UI", 9), anchor="e")
@@ -3478,7 +3560,7 @@ class App:
         #   修法：有筛选时在状态栏上方显示一条**醒目的可点击横幅**，
         #   上面直接放「显示全部」按钮。
         self.filter_bar = tk.Frame(root, bg="#fff7ed")
-        self.lbl_filter = tk.Label(
+        self.lbl_filter = Lbl(
             self.filter_bar, text="", bg="#fff7ed", fg="#92400e",
             font=("Microsoft YaHei UI", 10, "bold"), anchor="w")
         self.lbl_filter.pack(side="left", padx=(10, 6), pady=6)
@@ -3498,7 +3580,7 @@ class App:
         # ===== ⑦ 状态栏 =====
         # ★ v3.1.2：改用 Status.TLabel（浅灰底 + 深灰字 + 左右内边距），
         #   去掉 relief="sunken"（凹陷感是老式 Windows 风格）。
-        self.status_bar = ttk.Label(root, text="", style="Status.TLabel",
+        self.status_bar = tLbl(root, text="", style="Status.TLabel",
                                     anchor="w")
         self.status_bar.pack(fill="x", side="bottom")
 
@@ -3525,7 +3607,7 @@ class App:
                  "启动后打开微信视频号播放视频即可捕获。\n"
                  "注意：首次使用请先装好 CA 证书；停止时自动恢复系统代理。")
 
-        ttk.Label(eng, text="代理端口").pack(side="left", padx=(16, 2))
+        tLbl(eng, text="代理端口").pack(side="left", padx=(16, 2))
         self.port_var = tk.StringVar(value=str(self.cfg.port))
         self.ent_port = ttk.Entry(eng, textvariable=self.port_var, width=7)
         self.ent_port.pack(side="left")
@@ -3555,8 +3637,8 @@ class App:
         #   再塞一个按钮会把「状态」「用户使用说明」挤出去（v3.1.2 踩过 1px 的老账）。
         #   主入口仍是「抓不到视频」弹窗里的【一键兼容 4.2】。
 
-        ttk.Label(eng, text="CA证书:").pack(side="left", padx=(18, 2))
-        self.ca_label = ttk.Label(eng, text="检测中…", foreground="#d97706")
+        tLbl(eng, text="CA证书:").pack(side="left", padx=(18, 2))
+        self.ca_label = tLbl(eng, text="检测中…", foreground="#d97706")
         self.ca_label.pack(side="left")
         self.btn_cert = ttk.Button(eng, text="安装/检测", width=10,
                                    command=self._on_cert_btn)
@@ -3565,7 +3647,7 @@ class App:
                  "检测并安装 mitmproxy CA 证书。\n"
                  "首次使用必须安装，否则 HTTPS 解密失败、无法捕获。")
 
-        self.eng_label = ttk.Label(eng, text="状态: 已停止", foreground="#6b7280")
+        self.eng_label = tLbl(eng, text="状态: 已停止", foreground="#6b7280")
         self.eng_label.pack(side="right")
         self.btn_guide = ttk.Button(eng, text="❓ 用户使用说明", width=13,
                                     command=self._open_guide)
@@ -3647,7 +3729,7 @@ class App:
                  "点击目标视频号窗口。")
 
         # 当前模式提示（随开关实时变化）
-        self.mode_label = ttk.Label(_row1, foreground="#6b7280")
+        self.mode_label = tLbl(_row1, foreground="#6b7280")
         self.mode_label.pack(side="right", padx=4)
 
         # ===== ②-a2 「📄 公众号视频」按钮（v2.0.19 附加模块） =====
@@ -3903,8 +3985,8 @@ class App:
         _info_row = ttk.Frame(capf)
         _info_row.pack(fill="x", pady=(6, 0))
         limf = ttk.Frame(_info_row)
-        ttk.Label(limf, text="列表上限:").pack(side="left")
-        self.limit_value_lbl = ttk.Label(
+        tLbl(limf, text="列表上限:").pack(side="left")
+        self.limit_value_lbl = tLbl(
             limf, text="", font=("Microsoft YaHei UI", 9, "bold"),
             foreground="#0f766e")
         self.limit_value_lbl.pack(side="left", padx=(6, 2))
@@ -3924,7 +4006,7 @@ class App:
                  "换码随时可换：把新码粘进弹窗点「激活」即可，"
                  "降档会裁掉超出记录（磁盘文件保留）。\n"
                  "本版本档位由发布方预置时，无需也不能自行修改。")
-        self.limit_hint = ttk.Label(limf, foreground="#6b7280")
+        self.limit_hint = tLbl(limf, foreground="#6b7280")
         self.limit_hint.pack(side="left", padx=6)
         # 注：状态栏首次刷新要等 self.addon 建好（_update_status_bar 会读它），
         # 故不在此处调用，见 App.__init__ 末尾的 _refresh_limit_display()
@@ -3934,7 +4016,7 @@ class App:
         #   —— 反过来会让「更改…/打开文件夹」被挤成 1×1（原来就是这样）。
         dirf = ttk.Frame(_info_row)
         dirf.pack(side="right")
-        ttk.Label(dirf, text="下载目录:").pack(side="left")
+        tLbl(dirf, text="下载目录:").pack(side="left")
         self.dir_var = tk.StringVar(value=self.cfg.download_dir)
         # 宽度 52 → 34：52 字符会把整行撑爆，26 是量出来的结果
         self.dir_entry = ttk.Entry(dirf, textvariable=self.dir_var, width=26)
@@ -3999,7 +4081,7 @@ class App:
                                  highlightthickness=1,
                                  highlightbackground="#9dbfe8")
         self.hint_bar.pack(side="bottom", fill="x", pady=(5, 5))
-        self.lbl_hint = tk.Label(
+        self.lbl_hint = Lbl(
             self.hint_bar,
             text=("💡 点一行＝选中　│　Ctrl+点＝加选　│　"
                   "Shift+点＝连选　│　Ctrl+A＝全选　│　"
@@ -4528,7 +4610,7 @@ class App:
         就一并停止（按钮回到「启动嗅探」），避免界面状态与实际能力不符。
         代理恢复：有快照 → 按快照恢复（原 Clash/VPN 端口 or 原无代理）；
         无快照 → 兜底关闭系统代理。"""
-        if self.engine.running and not messagebox.askyesno(
+        if self.engine.running and not mb.askyesno(
                 "恢复网络代理",
                 "嗅探引擎正在运行。点击后将：\n"
                 "  1) 停止嗅探引擎\n"
@@ -4931,7 +5013,7 @@ class App:
                        "【是】= 先等它们下完，自动停止嗅探\n"
                        "【否】= 立刻停止（已下载的部分会保留，之后可续传）\n"
                        "【取消】= 不停嗅探")
-                ans = messagebox.askyesnocancel("还有下载任务", msg,
+                ans = mb.askyesnocancel("还有下载任务", msg,
                                                 parent=self.root)
                 if ans is None:
                     return                       # 取消 → 什么都不做
@@ -4965,11 +5047,26 @@ class App:
         # ★ v3.4.18：启动前先看一眼「微信 4.2 是不是又用 liteapp 渲染视频号了」。
         #   这一步只需读一个 json，毫秒级；命中就在日志里明说该怎么修，
         #   免得客户播了半小时、靠「抓不到」弹窗才发现根因。
+        # ★ v3.4.19：现在 4.2 有**两条路**，命中时把两条都说清 ——
+        #   ① 自动：注入 LiteApp 运行时（不改微信配置，登录/重启都不用）
+        #   ② 兜底：一键把 handleFinder 关掉（回落网页渲染）
+        #   只提 ① 会让人以为万事大吉；只提 ② 会让人白白改配置。
         try:
             from . import wx42fix as _w42
+            _st42 = {}
+            try:
+                _st42 = _w42.status()
+            except Exception:
+                _st42 = {}
             _line = _w42.summary_line()
             if _line:
                 self.push_log("warn", _line)
+                if _st42.get("liteapp"):
+                    self.push_log(
+                        "info",
+                        "🛰️ 已同时开启 LiteApp 自动钩子：本次嗅探会尝试直接"
+                        "抓（不改微信配置）。若日志没有出现「🛰️ LiteApp 钩子"
+                        "已就绪」，再用上面的【🔧 微信 4.2 兼容】一键兜底。")
         except Exception:
             pass
         self._start_pending = True    # 标记：这次是用户发起的启动，失败要弹窗
@@ -4978,7 +5075,7 @@ class App:
             port = int(self.port_var.get())
             assert 1 <= port <= 65535
         except Exception:
-            messagebox.showerror("端口无效", "请输入 1-65535 的端口号")
+            mb.showerror("端口无效", "请输入 1-65535 的端口号")
             try:
                 self.btn_engine.config(state="normal", text="▶  启动嗅探")
             except Exception:
@@ -5007,7 +5104,7 @@ class App:
                 self.push_log(
                     "info", "ℹ 首次使用：先启动嗅探生成证书，再点【安装/检测】安装")
                 try:
-                    messagebox.showinfo(
+                    mb.showinfo(
                         "首次使用：顺序很重要",
                         "第一次使用需要装一个证书，但证书要等嗅探启动后才会生成。\n\n"
                         "所以顺序是：\n"
@@ -5021,7 +5118,7 @@ class App:
                     pass
             else:
                 # 证书文件已存在但没装 → 可以现在就装（也可以先启动，都行）
-                if messagebox.askyesno(
+                if mb.askyesno(
                         "CA 证书未安装",
                         "检测到 mitmproxy CA 证书还没安装。\n"
                         "不安装则 HTTPS 流量无法解密，嗅探大概率失败。\n\n"
@@ -5166,18 +5263,18 @@ class App:
         bar = tk.Frame(win, bg="#cf222e", height=44)
         bar.pack(fill="x")
         bar.pack_propagate(False)
-        tk.Label(bar, text="  授权码已失效", bg="#cf222e", fg="#ffffff",
+        Lbl(bar, text="  授权码已失效", bg="#cf222e", fg="#ffffff",
                  font=("Microsoft YaHei UI", 12, "bold"),
                  anchor="w").pack(side="left", fill="both")
 
         body = tk.Frame(win, bg="#ffffff")
         body.pack(fill="both", expand=True, padx=26, pady=(18, 8))
 
-        tk.Label(body, text="⚠ 当前授权码已被作废",
+        Lbl(body, text="⚠ 当前授权码已被作废",
                  bg="#ffffff", fg="#cf222e",
                  font=("Microsoft YaHei UI", 20, "bold"),
                  anchor="w").pack(fill="x")
-        tk.Label(body, text="下载功能已停止，正在进行的下载也已取消。",
+        Lbl(body, text="下载功能已停止，正在进行的下载也已取消。",
                  bg="#ffffff", fg="#1f2328",
                  font=("Microsoft YaHei UI", 13),
                  wraplength=520, justify="left", anchor="w"
@@ -5186,7 +5283,7 @@ class App:
         tip = tk.Frame(body, bg="#fff8c5", highlightthickness=1,
                        highlightbackground="#d4a72c")
         tip.pack(fill="x", pady=(14, 0))
-        tk.Label(tip, text=f"原因：{reason}",
+        Lbl(tip, text=f"原因：{reason}",
                  bg="#fff8c5", fg="#7a5c00",
                  font=("Microsoft YaHei UI", 12, "bold"),
                  anchor="w").pack(fill="x", padx=12, pady=8)
@@ -5383,7 +5480,7 @@ class App:
             "nocache": "  视频号页面没重新加载：钩子挂不上",
             "nohook": "  视频号页面在活动，但钩子没挂上",
         }.get(kind, "  检测到视频号在活动，但没抓到视频")
-        tk.Label(bar, text=_bar_txt,
+        Lbl(bar, text=_bar_txt,
                  bg="#cf222e", fg="#ffffff",
                  font=("Microsoft YaHei UI", 11, "bold"),
                  anchor="w").pack(side="left", fill="both")
@@ -5429,7 +5526,7 @@ class App:
                    "  · 装完证书后微信没有重启\n"
                    "  · 当前播放的是直播（直播不支持抓取）\n\n")
 
-        tk.Label(body, text=head, bg="#ffffff", fg="#cf222e",
+        Lbl(body, text=head, bg="#ffffff", fg="#cf222e",
                  font=("Microsoft YaHei UI", 18, "bold"),
                  wraplength=560, justify="left", anchor="w"
                  ).pack(fill="x")
@@ -5437,7 +5534,7 @@ class App:
         # ★ v3.4.9：把"本次命中了哪些微信域名"摆在客户眼前 ——
         #   客户截图发客服，一眼能分清「在刷公众号」还是「视频号没走代理」。
         if _top:
-            tk.Label(body, text=f"本次命中的微信域名：{_hosts_txt}",
+            Lbl(body, text=f"本次命中的微信域名：{_hosts_txt}",
                      bg="#ffffff", fg="#6b7280",
                      font=("Microsoft YaHei UI", 9),
                      wraplength=560, justify="left", anchor="w"
@@ -5622,12 +5719,12 @@ class App:
             return False
         if not st["applies"]:
             self.push_log("info", st["note"])
-            messagebox.showinfo("微信 4.2 兼容", st["note"], parent=parent)
+            mb.showinfo("微信 4.2 兼容", st["note"], parent=parent)
             return False
         if not st["needed"]:
             self.push_log("ok", "✅ 视频号已经是网页渲染（handleFinder=false）。"
                                 "若仍抓不到，请完全退出微信后重新登录再试。")
-            if ask_restart and messagebox.askyesno(
+            if ask_restart and mb.askyesno(
                     "微信 4.2 兼容",
                     "配置已经是网页渲染了。\n\n"
                     "4.2 只有在**微信启动时**读这个开关，所以改完/确认后都需要"
@@ -5645,7 +5742,7 @@ class App:
                 self.push_log("info", f"原件已备份（随时可还原）：{res['backups'][0]}")
             self.push_log("info", "⚠ 需要**完全退出微信再重新登录**才生效。")
             if ask_restart:
-                if messagebox.askyesno(
+                if mb.askyesno(
                         "微信 4.2 兼容",
                         "已把视频号切回网页渲染。\n\n"
                         "微信只在启动时读这个开关，现在需要重启微信。\n"
@@ -5654,7 +5751,7 @@ class App:
                     self._wx42_try_kill_wechat(parent)
             return True
         if res["errors"]:
-            messagebox.showwarning(
+            mb.showwarning(
                 "微信 4.2 兼容",
                 "改写失败：\n\n" + "\n".join(res["errors"][:3]) +
                 "\n\n如果是「文件被占用」，请先完全退出微信（托盘右键 → 退出）"
@@ -5689,7 +5786,7 @@ class App:
         try:
             st = wx42fix.status()
         except Exception as e:                        # noqa: BLE001
-            messagebox.showerror("微信 4.2 兼容",
+            mb.showerror("微信 4.2 兼容",
                                  f"检查失败：{type(e).__name__}: {e}")
             return
         try:
@@ -5710,7 +5807,7 @@ class App:
         bar = tk.Frame(win, bg="#1f883d", height=42)
         bar.pack(fill="x")
         bar.pack_propagate(False)
-        tk.Label(bar, text="  视频号渲染方式（微信 4.2）",
+        Lbl(bar, text="  视频号渲染方式（微信 4.2）",
                  bg="#1f883d", fg="#ffffff",
                  font=("Microsoft YaHei UI", 11, "bold"),
                  anchor="w").pack(side="left", fill="both")
@@ -5722,7 +5819,8 @@ class App:
                      "抓不到解码钥匙，需要点下面的按钮切换。"
                      if st["liteapp"] else
                      "当前：**网页渲染** —— 页面会走网络，钩子能挂上，可以正常抓取。")
-        tk.Label(body, text=state_txt.replace("**", ""),
+        # 这里整行就是粗体字体，`**` 只是历史写法；Lbl() 会自动去掉标记。
+        Lbl(body, text=state_txt,
                  bg="#ffffff",
                  fg="#cf222e" if st["liteapp"] else "#1f883d",
                  font=("Microsoft YaHei UI", 12, "bold"),
@@ -5734,12 +5832,12 @@ class App:
             if len(st["configs"]) > 1:
                 _more = (f"（共 {len(st['configs'])} 处配置需要处理 —— "
                          "多账号登录过 / 微信留着旧版本包目录，会全部一起改）")
-            tk.Label(body, text=f"配置文件：{_p}{_more}",
+            Lbl(body, text=f"配置文件：{_p}{_more}",
                      bg="#ffffff", fg="#6b7280",
                      font=("Microsoft YaHei UI", 8),
                      wraplength=560, justify="left", anchor="w"
                      ).pack(fill="x", pady=(6, 0))
-            tk.Label(body, text=f"备份：{_p}{wx42fix.BACKUP_SUFFIX}"
+            Lbl(body, text=f"备份：{_p}{wx42fix.BACKUP_SUFFIX}"
                                 "（改前自动生成，还原时用）",
                      bg="#ffffff", fg="#6b7280",
                      font=("Microsoft YaHei UI", 8),
@@ -5773,7 +5871,7 @@ class App:
             self._wx42_apply(parent=None, ask_restart=True)
 
         def _do_revert():
-            if not messagebox.askyesno(
+            if not mb.askyesno(
                     "还原为微信默认",
                     "还原后视频号会回到小程序渲染，本工具将**抓不到视频**"
                     "（除非以后再次点【4.2 兼容】）。\n\n确定还原吗？",
@@ -5901,7 +5999,7 @@ class App:
         if not running and getattr(self, "_start_pending", False):
             self._start_pending = False
             try:
-                messagebox.showerror(
+                mb.showerror(
                     "启动嗅探失败",
                     "嗅探引擎没能启动起来。\n\n"
                     "常见原因和处理办法：\n\n"
@@ -5975,7 +6073,7 @@ class App:
                 "warn", "⚠ 还没有 CA 证书文件 —— 请先点【▶ 启动嗅探】并等 3~5 秒，"
                         "证书会自动生成，然后回来点【安装/检测】")
             try:
-                messagebox.showinfo(
+                mb.showinfo(
                     "请先启动嗅探，再装证书",
                     "还没有生成 CA 证书文件。\n\n"
                     "这是正常现象：证书要等软件**第一次启动嗅探**时才会自动生成。\n\n"
@@ -6016,7 +6114,7 @@ class App:
         bar = tk.Frame(win, bg="#0969da", height=44)
         bar.pack(fill="x")
         bar.pack_propagate(False)
-        tk.Label(bar, text="  安装证书", bg="#0969da", fg="#ffffff",
+        Lbl(bar, text="  安装证书", bg="#0969da", fg="#ffffff",
                  font=("Microsoft YaHei UI", 12, "bold"),
                  anchor="w").pack(side="left", fill="both")
 
@@ -6024,12 +6122,12 @@ class App:
         body.pack(fill="both", expand=True, padx=26, pady=(20, 8))
 
         # ① 最关键的一句：红色 + 加粗 + 大字号 + 独占
-        tk.Label(body,
+        Lbl(body,
                  text="⚠ 稍等 1~2 秒",
                  bg="#ffffff", fg="#cf222e",
                  font=("Microsoft YaHei UI", 20, "bold"),
                  anchor="w").pack(fill="x")
-        tk.Label(body,
+        Lbl(body,
                  text="Windows 会弹出「安全警告」，请点【是】",
                  bg="#ffffff", fg="#cf222e",
                  font=("Microsoft YaHei UI", 17, "bold"),
@@ -6040,13 +6138,13 @@ class App:
         tip = tk.Frame(body, bg="#fff8c5", highlightthickness=1,
                        highlightbackground="#d4a72c")
         tip.pack(fill="x", pady=(14, 0))
-        tk.Label(tip, text="必须点【是】，点【否】就装不上",
+        Lbl(tip, text="必须点【是】，点【否】就装不上",
                  bg="#fff8c5", fg="#7a5c00",
                  font=("Microsoft YaHei UI", 13, "bold"),
                  anchor="w").pack(fill="x", padx=12, pady=8)
 
         # ③ 辅助说明（灰色小字，解释来源，减少恐慌）
-        tk.Label(body,
+        Lbl(body,
                  text="这个警告是 Windows 系统弹出的，不是命令行窗口；"
                       "装完不会再出现。",
                  bg="#ffffff", fg="#6b7280",
@@ -6133,7 +6231,7 @@ class App:
         ca = ca_install.find_ca_file()
         if ca is None:
             self.push_log("warn", "还没生成证书文件，先启动嗅探")
-            messagebox.showinfo(
+            mb.showinfo(
                 "先启动一次嗅探",
                 "证书还没生成。\n\n"
                 "证书会在第一次【启动嗅探】时自动生成，请：\n"
@@ -6149,7 +6247,7 @@ class App:
         try:
             if ca_install.is_installed():
                 self.push_log("ok", "证书已安装，无需重复操作")
-                messagebox.showinfo(
+                mb.showinfo(
                     "证书已安装",
                     "检测到证书已经装好了，可以直接点【启动嗅探】使用。",
                     parent=self.root)
@@ -6238,25 +6336,25 @@ class App:
         bar = tk.Frame(win, bg="#1a7f37", height=44)
         bar.pack(fill="x")
         bar.pack_propagate(False)
-        tk.Label(bar, text="  证书安装成功", bg="#1a7f37", fg="#ffffff",
+        Lbl(bar, text="  证书安装成功", bg="#1a7f37", fg="#ffffff",
                  font=("Microsoft YaHei UI", 12, "bold"),
                  anchor="w").pack(side="left", fill="both")
 
         body = tk.Frame(win, bg="#ffffff")
         body.pack(fill="both", expand=True, padx=26, pady=(18, 8))
 
-        tk.Label(body, text="✅ 第 1 步完成：证书已装好",
+        Lbl(body, text="✅ 第 1 步完成：证书已装好",
                  bg="#ffffff", fg="#1a7f37",
                  font=("Microsoft YaHei UI", 17, "bold"),
                  anchor="w").pack(fill="x")
 
         # ★ 最关键的动作，红色大字
         tk.Frame(body, bg="#e5e7eb", height=1).pack(fill="x", pady=(14, 0))
-        tk.Label(body, text="⚠ 还必须做第 2 步",
+        Lbl(body, text="⚠ 还必须做第 2 步",
                  bg="#ffffff", fg="#cf222e",
                  font=("Microsoft YaHei UI", 19, "bold"),
                  anchor="w").pack(fill="x", pady=(14, 0))
-        tk.Label(body, text="完全退出微信，再重新登录",
+        Lbl(body, text="完全退出微信，再重新登录",
                  bg="#ffffff", fg="#cf222e",
                  font=("Microsoft YaHei UI", 22, "bold"),
                  anchor="w").pack(fill="x", pady=(4, 0))
@@ -6264,7 +6362,7 @@ class App:
         tip = tk.Frame(body, bg="#fff8c5", highlightthickness=1,
                        highlightbackground="#d4a72c")
         tip.pack(fill="x", pady=(12, 0))
-        tk.Label(tip,
+        Lbl(tip,
                  text="不做这一步，播放视频号仍然抓不到！",
                  bg="#fff8c5", fg="#7a5c00",
                  font=("Microsoft YaHei UI", 13, "bold"),
@@ -6309,13 +6407,13 @@ class App:
                     failed.append(nm)
             if done:
                 self.push_log("ok", f"已退出微信进程：{', '.join(done)}")
-                messagebox.showinfo(
+                mb.showinfo(
                     "微信已退出",
                     "微信进程已全部结束。\n\n"
                     "请重新打开微信 → 扫码登录 → 回到本软件点【启动嗅探】。",
                     parent=win)
             else:
-                messagebox.showinfo(
+                mb.showinfo(
                     "没找到微信进程",
                     "当前没有检测到运行中的微信，直接重新打开微信登录即可。",
                     parent=win)
@@ -6361,14 +6459,14 @@ class App:
         bar = tk.Frame(win, bg=bar_color, height=42)
         bar.pack(fill="x")
         bar.pack_propagate(False)
-        tk.Label(bar, text=f"  {title}", bg=bar_color, fg="#ffffff",
+        Lbl(bar, text=f"  {title}", bg=bar_color, fg="#ffffff",
                  font=("Microsoft YaHei UI", 11, "bold"),
                  anchor="w").pack(side="left", fill="both")
 
         body = tk.Frame(win, bg="#ffffff")
         body.pack(fill="both", expand=True, padx=24, pady=(18, 6))
 
-        tk.Label(body, text=headline, bg="#ffffff", fg=headline_color,
+        Lbl(body, text=headline, bg="#ffffff", fg=headline_color,
                  font=("Microsoft YaHei UI", 19, "bold"),
                  wraplength=560, justify="left", anchor="w"
                  ).pack(fill="x")
@@ -6487,7 +6585,7 @@ class App:
 
     def _on_like_header_denied(self):
         """点「点赞 🔒」表头 → 购买引导（v2.6.0）。"""
-        if messagebox.askyesno(
+        if mb.askyesno(
                 "点赞数据（未授权）",
                 "「点赞数据展示 + 按点赞排序」是**增值功能**，需要单独的\n"
                 "「点赞增强包」授权码（与视频号基础授权叠加使用，不冲突）。\n\n"
@@ -6564,7 +6662,7 @@ class App:
     def _on_bilibili(self):
         """「🎬 B 站下载」入口。未授权给购买引导，已授权开窗口（单例复用）。"""
         if not self._refresh_bili_button():
-            if messagebox.askyesno(
+            if mb.askyesno(
                     "B 站下载（未授权）",
                     "「B 站视频下载」是**独立产品**，需要专用授权码\n"
                     "（视频号授权码不含 B 站，B 站码也不能抓视频号）。\n\n"
@@ -6592,7 +6690,7 @@ class App:
             self._bili_win = BilibiliWindow(self)
         except Exception as e:                      # noqa: BLE001
             self.push_log("error", f"打开 B 站窗口失败：{e}")
-            messagebox.showerror(
+            mb.showerror(
                 "打开失败",
                 f"B 站下载窗口启动失败：\n{e}\n\n请把这段报错发给发布方。",
                 parent=self.root)
@@ -6665,7 +6763,7 @@ class App:
     def _on_miniapp(self):
         """「🧩 绿泡泡短剧」入口：未授权给购买引导；已授权给用法 + 打开目录。"""
         if not self._refresh_mini_button():
-            if messagebox.askyesno(
+            if mb.askyesno(
                     "小程序短剧（绿泡泡）未授权",
                     "「小程序短剧」是**独立产品**，需要专用授权码\n"
                     "（视频号授权码不含它，它也不能抓视频号）。\n\n"
@@ -6685,7 +6783,7 @@ class App:
             from pathlib import Path as _P
             base = _P(getattr(self.cfg, "download_dir", "") or ".") / "小程序短剧"
             base.mkdir(parents=True, exist_ok=True)
-            if messagebox.askyesno(
+            if mb.askyesno(
                     "小程序短剧（绿泡泡）已授权",
                     "已授权 ✅\n\n"
                     "用法：点「▶ 开启嗅探」→ 在微信里打开小程序 → 播放短剧。\n"
@@ -6703,7 +6801,7 @@ class App:
     def _on_xiaoe(self):
         """「🎓 小鹅通课程」入口。未授权给购买引导，已授权开窗口（单例复用）。"""
         if not self._refresh_xiaoe_button():
-            if messagebox.askyesno(
+            if mb.askyesno(
                     "小鹅通课程下载（未授权）",
                     "「小鹅通课程下载」是**独立产品**，需要专用授权码\n"
                     "（视频号授权码不含小鹅通，小鹅通码也不能抓视频号）。\n\n"
@@ -6731,7 +6829,7 @@ class App:
             self._xiaoe_win = XiaeoWindow(self)
         except Exception as e:                      # noqa: BLE001
             self.push_log("error", f"打开小鹅通窗口失败：{e}")
-            messagebox.showerror(
+            mb.showerror(
                 "打开失败",
                 f"小鹅通课程下载窗口启动失败：\n{e}\n\n请把这段报错发给发布方。",
                 parent=self.root)
@@ -6772,7 +6870,7 @@ class App:
           （PRODUCT_DOUYIN=3），与视频号、公众号完全分开。
         """
         if not self._refresh_dy_button():
-            if messagebox.askyesno(
+            if mb.askyesno(
                     "抖音批量下载（未授权）",
                     "「抖音批量下载」是**独立产品**，与视频号、公众号分开销售。\n\n"
                     "区别：\n"
@@ -6801,7 +6899,7 @@ class App:
             self._dy_win = DouyinWindow(self)
         except Exception as e:                      # noqa: BLE001
             self.push_log("error", f"打开抖音窗口失败：{e}")
-            messagebox.showerror(
+            mb.showerror(
                 "打开失败",
                 f"抖音下载窗口启动失败：\n{e}\n\n"
                 "若提示缺少 playwright 组件，请重新安装本软件。")
@@ -6812,7 +6910,7 @@ class App:
             Path(d).mkdir(parents=True, exist_ok=True)
             os.startfile(d)  # noqa
         except Exception as e:
-            messagebox.showerror("打开失败", str(e))
+            mb.showerror("打开失败", str(e))
 
     # ---------------- 列表操作 ----------------
     def _select_all(self):
@@ -6954,7 +7052,7 @@ class App:
         # ❌ 未授权
         self.push_log(
             "warn", "🔒 未授权：可以捕获和预览列表，但下载需要视频号授权码")
-        if messagebox.askyesno(
+        if mb.askyesno(
                 "需要授权才能下载",
                 "你还没有激活视频号下载授权。\n\n"
                 "现在可以：\n"
@@ -6971,7 +7069,7 @@ class App:
             return
         rids = self._selected_rids()
         if not rids:
-            messagebox.showinfo("提示", "请先在列表里选中要下载的视频"
+            mb.showinfo("提示", "请先在列表里选中要下载的视频"
                                        "（可 Ctrl/Shift 多选）")
             return
         submitted, skipped = 0, []
@@ -6991,7 +7089,7 @@ class App:
             self.push_log("warn", f"跳过 {len(skipped)} 条不可下载的记录: "
                           + "；".join(skipped[:5])[:100])
         if not submitted:
-            messagebox.showinfo("提示", "选中的记录都不可下载：\n"
+            mb.showinfo("提示", "选中的记录都不可下载：\n"
                                "· 已完成 / 下载中 / 排队中的无需重复操作\n"
                                "· 只有「待下载」或「失败」的可以点下载\n"
                                "· 「已完成」但文件打不开/无法播放 → 用『↻ 重新下载』")
@@ -6999,7 +7097,7 @@ class App:
     def _stop_selected(self):
         rids = self._selected_rids()
         if not rids:
-            messagebox.showinfo("提示", "请先选中要停止的记录"
+            mb.showinfo("提示", "请先选中要停止的记录"
                                        "（排队中/下载中/解密中 可停止）")
             return
         stopped, skipped = 0, 0
@@ -7020,7 +7118,7 @@ class App:
         if skipped:
             self.push_log("warn", f"{skipped} 条状态不可停止（待下载/已完成/已停止等）")
         if not stopped:
-            messagebox.showinfo("提示", "选中的记录没有正在进行的下载"
+            mb.showinfo("提示", "选中的记录没有正在进行的下载"
                                "（只有 排队中/下载中/解密中 可以停止）")
 
     def _download_all_waiting(self):
@@ -7028,9 +7126,9 @@ class App:
             return
         rids = [r.id for r in self.store.by_status("waiting")]
         if not rids:
-            messagebox.showinfo("提示", "没有待下载的视频")
+            mb.showinfo("提示", "没有待下载的视频")
             return
-        if not messagebox.askyesno("下载全部待下载",
+        if not mb.askyesno("下载全部待下载",
                                    f"将 {len(rids)} 个待下载视频全部加入下载队列？\n"
                                    "（下载速度受 CDN 限制，排队依次执行）"):
             return
@@ -7048,11 +7146,11 @@ class App:
                    if r.status in ("pending", "downloading", "decrypting")]
         if not targets:
             if not silent:
-                messagebox.showinfo("提示", "当前没有正在下载/排队中的任务")
+                mb.showinfo("提示", "当前没有正在下载/排队中的任务")
             return
         # ★ v2.3.0：silent 模式（授权作废自动停）不问确认，直接停
         if not silent:
-            if not messagebox.askyesno(
+            if not mb.askyesno(
                     "停止所有下载",
                     f"将停止 {len(targets)} 个正在下载/排队的任务？\n"
                     "（已下载完成的文件保留，可稍后『重试失败』再下）"):
@@ -7105,16 +7203,16 @@ class App:
                    if r.status == "waiting"]
         if not targets:
             if waiting:
-                messagebox.showinfo(
+                mb.showinfo(
                     "提示",
                     f"当前没有排队中的任务。\n"
                     f"列表里有 {len(waiting)} 个『待下载』任务尚未入队，"
                     "无需取消；\n"
                     "如需下载请点『下载全部待下载』或选中后点『下载选中』。")
             else:
-                messagebox.showinfo("提示", "当前没有排队中的任务")
+                mb.showinfo("提示", "当前没有排队中的任务")
             return
-        if not messagebox.askyesno(
+        if not mb.askyesno(
                 "取消所有排队",
                 f"将 {len(targets)} 个排队中的任务恢复为『待下载』？\n"
                 "正在下载中的不会中断。"):
@@ -7139,9 +7237,9 @@ class App:
         if not rids:
             sel = self._selected_rid()
             if not sel:
-                messagebox.showinfo("提示", "请先选中失败的记录（可多选）")
+                mb.showinfo("提示", "请先选中失败的记录（可多选）")
             else:
-                messagebox.showinfo("提示", "选中的记录不是「失败」状态，"
+                mb.showinfo("提示", "选中的记录不是「失败」状态，"
                                        "无需重试（待下载的直接点『下载』）")
             return
         for rid in rids:
@@ -7159,12 +7257,12 @@ class App:
         若失败（如 CDN 链接过期）旧文件保留，状态回到失败。"""
         rids = self._selected_rids()
         if not rids:
-            messagebox.showinfo("提示", "请先在列表里选中要重新下载的记录（可 Ctrl/Shift 多选）")
+            mb.showinfo("提示", "请先在列表里选中要重新下载的记录（可 Ctrl/Shift 多选）")
             return
         allowed = ("done", "failed", "stopped")
         targets = [r for r in rids if self.store.items[r].status in allowed]
         if not targets:
-            messagebox.showinfo("提示",
+            mb.showinfo("提示",
                 "选中的记录都不在可重新下载的状态\n"
                 "（只有「已完成 / 失败 / 已停止」可重新下载；「待下载」直接点『下载』即可）")
             return
@@ -7182,12 +7280,12 @@ class App:
             return
         rec = self.store.items[rid]
         if not rec.file or not os.path.exists(rec.file):
-            messagebox.showwarning("提示", "文件不存在（可能已被移动或删除）")
+            mb.showwarning("提示", "文件不存在（可能已被移动或删除）")
             return
         try:
             os.startfile(rec.file)  # noqa
         except Exception as e:
-            messagebox.showerror("打开失败", str(e))
+            mb.showerror("打开失败", str(e))
 
     def _open_folder(self):
         rid = self._selected_rid()
@@ -7201,13 +7299,13 @@ class App:
             Path(target).mkdir(parents=True, exist_ok=True)
             os.startfile(target)  # noqa
         except Exception as e:
-            messagebox.showerror("打开失败", str(e))
+            mb.showerror("打开失败", str(e))
 
     def _del_record(self):
         """删除选中的 N 条记录（视频文件保留）。"""
         rids = self._selected_rids()
         if not rids:
-            messagebox.showinfo("提示",
+            mb.showinfo("提示",
                                 "请先在列表里选中要删除的记录"
                                 "（可 Ctrl/Shift 多选）")
             return
@@ -7215,7 +7313,7 @@ class App:
         preview = "、".join(self.store.items[r].title[:16] for r in rids[:3])
         if n > 3:
             preview += "…"
-        if not messagebox.askyesno("删除记录",
+        if not mb.askyesno("删除记录",
                                    f"删除选中的 {n} 条记录？"
                                    "（视频文件会保留）\n\n" + preview):
             return
@@ -7229,7 +7327,7 @@ class App:
         """删除选中的 N 条记录及其已下载文件。"""
         rids = self._selected_rids()
         if not rids:
-            messagebox.showinfo("提示",
+            mb.showinfo("提示",
                                 "请先在列表里选中要删除的记录"
                                 "（可 Ctrl/Shift 多选）")
             return
@@ -7237,7 +7335,7 @@ class App:
         preview = "、".join(self.store.items[r].title[:16] for r in rids[:3])
         if n > 3:
             preview += "…"
-        if not messagebox.askyesno("删除文件+记录",
+        if not mb.askyesno("删除文件+记录",
                                    f"将删除选中的 {n} 条记录及其视频文件？\n"
                                    "注意：文件删除后不可恢复！\n\n" + preview):
             return
@@ -7265,10 +7363,10 @@ class App:
     def _del_all_records(self):
         """「删除全部记录」：清空整个视频清单（已下载的文件保留）。"""
         if not self.store.order:
-            messagebox.showinfo("提示", "列表已经是空的")
+            mb.showinfo("提示", "列表已经是空的")
             return
         n = len(self.store.order)
-        if not messagebox.askyesno(
+        if not mb.askyesno(
                 "删除全部记录",
                 f"将清空整个视频清单（共 {n} 条记录）？\n"
                 "注意：只删记录，已下载的文件保留在磁盘。"):
@@ -7296,9 +7394,9 @@ class App:
     def _clear_done(self):
         done = self.store.by_status("done")
         if not done:
-            messagebox.showinfo("提示", "没有已完成的记录")
+            mb.showinfo("提示", "没有已完成的记录")
             return
-        if not messagebox.askyesno("清空已完成",
+        if not mb.askyesno("清空已完成",
                                    f"删除 {len(done)} 条已完成记录？（文件保留）"):
             return
         for r in done:
@@ -7312,9 +7410,9 @@ class App:
     def _clear_failed(self):
         failed = self.store.by_status("failed")
         if not failed:
-            messagebox.showinfo("提示", "没有失败的记录")
+            mb.showinfo("提示", "没有失败的记录")
             return
-        if not messagebox.askyesno("清空失败记录",
+        if not mb.askyesno("清空失败记录",
                                    f"删除 {len(failed)} 条失败记录？（不删文件）\n"
                                    "要重下某条请先用『重试失败』，确认不要了再清。"):
             return
@@ -7425,12 +7523,12 @@ class App:
             try:
                 os.startfile(rec.file)  # noqa
             except Exception as e:
-                messagebox.showerror("打开失败", str(e))
+                mb.showerror("打开失败", str(e))
         elif rec.status in ("failed", "stopped"):
             if rec.status == "failed":
-                messagebox.showwarning("失败原因", rec.error or "未知错误")
+                mb.showwarning("失败原因", rec.error or "未知错误")
             else:
-                messagebox.showinfo("已停止", "该视频已被手动停止。"
+                mb.showinfo("已停止", "该视频已被手动停止。"
                                       "\n点『重试失败』或『下载选中』可重新下载")
 
     def _on_tree_motion(self, evt):
@@ -8543,7 +8641,7 @@ class App:
     def _on_mp_article(self):
         """「📄 公众号视频」入口：未授权给引导，已授权开清单窗口。"""
         if not self._refresh_mp_button():
-            if messagebox.askyesno(
+            if mb.askyesno(
                     "公众号视频（未授权）",
                     "「公众号文章视频下载」是**独立产品**，与视频号分开销售。\n\n"
                     "区别：\n"
@@ -8577,9 +8675,9 @@ class App:
         pad = ttk.Frame(win, padding=14)
         pad.pack(fill="both", expand=True)
 
-        ttk.Label(pad, text="① 粘贴公众号文章链接",
+        tLbl(pad, text="① 粘贴公众号文章链接",
                   font=("Microsoft YaHei UI", 10, "bold")).pack(anchor="w")
-        ttk.Label(pad,
+        tLbl(pad,
                   text="在微信里打开文章 → 右上角「…」→ 复制链接 → 粘到下面。\n"
                        "解析出的视频会直接加入主清单（列表里「来源」列显示 📄 公众号），"
                        "和视频号视频一起管理、排序、下载。",
@@ -8604,7 +8702,7 @@ class App:
                  "大文章可能需要 10-30 秒。")
 
         # ---- 解析结果预览（只读）----
-        ttk.Label(pad, text="② 解析结果",
+        tLbl(pad, text="② 解析结果",
                   font=("Microsoft YaHei UI", 10, "bold")).pack(anchor="w",
                                                                 pady=(12, 4))
         cols = ("idx", "vid", "quality")
@@ -8624,7 +8722,7 @@ class App:
         # ---- 底部状态 + 跳转按钮 ----
         bot = ttk.Frame(pad)
         bot.pack(fill="x")
-        status = ttk.Label(bot, text="等待解析…", foreground="#6b7280")
+        status = tLbl(bot, text="等待解析…", foreground="#6b7280")
         status.pack(side="left")
         btn_view = ttk.Button(bot, text="在主清单中查看 ▼", width=16,
                               command=lambda: _goto_main("公众号"))
@@ -8946,7 +9044,7 @@ class App:
     # ---------------- 退出 ----------------
     def _on_close(self):
         if self.engine.running:
-            if not messagebox.askyesno("退出确认",
+            if not mb.askyesno("退出确认",
                                        "嗅探引擎正在运行。\n停止嗅探（并恢复系统代理）并退出？"):
                 return
             self.btn_engine.config(state="disabled", text="退出中…")
@@ -9012,7 +9110,7 @@ def main():
             kernel32.CloseHandle(mutex)
             root = tk.Tk()
             root.withdraw()
-            messagebox.showwarning(
+            mb.showwarning(
                 "已在运行",
                 "sphdl 已经在运行中。\n请找到已有窗口继续使用，不要重复启动多个实例。")
             root.destroy()

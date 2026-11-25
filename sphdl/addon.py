@@ -25,6 +25,7 @@ from mitmproxy import http
 from mitmproxy import tls as _tls
 
 from . import config
+from . import liteapp
 from . import shared
 from .dedup import (PREFIX_MD5, PREFIX_NONCE, PREFIX_OID, PREFIX_URL,
                     aliases_of, is_known_in, legacy_key, short_id)
@@ -795,6 +796,38 @@ class SphAddon:
             except Exception:                        # noqa: BLE001
                 pass
 
+        # ★ v3.4.20：LiteApp（微信 4.2 的小程序渲染）两条口子 ——
+        #   ① 注入运行时后，它会把 objectDesc POST 到这个**假路径**（挂在
+        #      res.wx.qq.com 上，由我们直接 mock 回包，不再出网）；
+        #   ② SDK 本身是 GET JS，剥掉条件头强制回源，才有 body 可追加钩子。
+        #   为什么走 res.wx.qq.com 而不是 127.0.0.1：页面 origin 是 https，
+        #   同源 https 资源最稳（上游同样做法），省掉混合内容/CORS 的坑。
+        try:
+            _lh = (req.pretty_host or "").lower()
+            if liteapp.is_capture_request(_lh, req.path):
+                _hdr = liteapp.cors_headers({"Content-Type": "text/plain"})
+                if req.method == "OPTIONS":
+                    flow.response = http.Response.make(204, b"", _hdr)
+                    return
+                _lb = req.content or b""
+                flow.response = http.Response.make(200, b"OK", _hdr)
+                if b'"kind":"status"' in _lb or b'"kind": "status"' in _lb:
+                    logger.debug(f"🛰️ LiteApp 运行时状态: {_lb[:160]!r}")
+                    return
+                self._touch_bridge(hb=False)
+                self._parse_q.put((_lb, "LiteApp钩子"))
+                return
+            if req.method == "GET" and liteapp.is_sdk_request(_lh, req.path):
+                _stripped = False
+                for _hn in ("If-None-Match", "If-Modified-Since", "If-Range"):
+                    if _hn in req.headers:
+                        del req.headers[_hn]
+                        _stripped = True
+                if _stripped:
+                    logger.debug("🛰️ LiteApp SDK 命中条件请求 → 已强制回源，准备注入")
+        except Exception:                            # noqa: BLE001
+            pass
+
         is_js_callback = req.host.endswith(config.CALLBACK_HOST) and config.CALLBACK_PATH in req.path
         is_bridge = config.BRIDGE_CALLBACK_PATH in req.path
         is_batch = config.BATCH_CALLBACK_PATH in req.path
@@ -1075,6 +1108,22 @@ class SphAddon:
                         self._handle(vd, source=source)
                     found_any = bool(handled)
                 if not found_any:
+                    if source == "LiteApp钩子":
+                        # ★ v3.4.20：结构不认识时留证据 —— LiteApp 回的可能是
+                        #   `{url, key, ...}` 这种归一化 feed，而不是 objectDesc。
+                        #   没有样本就没法适配，所以 debug 模式下原文落盘。
+                        if logger.debug_enabled and len(body) < 524288:
+                            try:
+                                _dump = (Path(logger._log_path).parent
+                                         / "liteapp_payload.jsonl")
+                                with open(_dump, "a", encoding="utf-8") as _f:
+                                    _f.write(body.decode("utf-8", "replace") + "\n")
+                                logger.debug(f"🛰️ LiteApp 样本已落盘: {_dump.name}")
+                            except Exception:            # noqa: BLE001
+                                pass
+                        logger.info("🛰️ LiteApp 回传已收到，但里面没有 objectDesc"
+                                    "（这条可能不是视频详情）")
+                        continue
                     cmd = obj.get("cmdName") if isinstance(obj, dict) else None
                     if cmd:
                         logger.info(f"🌉 bridge捕获: cmdName={cmd} | object_desc=✗ 未含")
@@ -1643,6 +1692,13 @@ class SphAddon:
             except Exception as e:                    # noqa: BLE001
                 logger.warn(f"小程序短剧保存失败：{e}")
 
+        # ★ v3.4.20：LiteApp 的 libpag SDK —— 末尾追加运行时钩子。
+        #   放在 ③④ 之前：同一台 res.wx.qq.com 上还有别的注入点，
+        #   这条只认 libpag 的确切路径，不会互相抢。
+        if liteapp.is_sdk_request(host, flow.request.path):
+            self._inject_liteapp_loader(flow)
+            return
+
         # ③ 注入点：web-finder 页面的 svg-icons-register JS
         if host.endswith("res.wx.qq.com") and config.INJECT_JS_MARKER in flow.request.path:
             self._inject_js(flow)
@@ -2065,6 +2121,47 @@ class SphAddon:
                 del resp.headers[h]
         resp.content = raw
         resp.headers["Content-Length"] = str(len(raw))
+
+    # ---------- ③' LiteApp 运行时注入（微信 4.2 小程序渲染） ----------
+    def _inject_liteapp_loader(self, flow: http.HTTPFlow):
+        """给 LiteApp 的 libpag SDK 追加运行时钩子（v3.4.20）。
+
+        与 `_inject_js` 的区别：这里**不改原代码、只在末尾追加**。
+        SDK 是第三方压缩过的 JS，正则替换风险太大；追加一个自执行函数，
+        即使我们的钩子写错，也顶多是「钩子不生效」，不会让视频号白屏。
+        """
+        resp = flow.response
+        if resp is None:
+            return
+        if resp.status_code != 200:
+            logger.debug(f"🛰️ LiteApp SDK 返回 {resp.status_code}（无 body，跳过注入）")
+            return
+        if getattr(resp, "stream", False):
+            logger.debug("🛰️ LiteApp SDK 走流式转发（异常），跳过注入")
+            return
+        ctype = (resp.headers.get("content-type") or "").lower()
+        if "javascript" not in ctype and "text/" not in ctype:
+            logger.debug(f"🛰️ LiteApp SDK content-type 异常（{ctype[:30]}），跳过注入")
+            return
+        try:
+            body = resp.content or b""
+            if not body:
+                return
+            if liteapp.MARKER.encode() in body:
+                return
+            new_body = liteapp.append_loader(body)
+            # 追加后必须重算长度，并让浏览器**不要**再缓存旧 SDK ——
+            # 否则下次直接命中缓存，钩子又没了（与页面 HTML 的 P77 同源问题）。
+            for h in ("ETag", "Last-Modified", "Expires"):
+                if h in resp.headers:
+                    del resp.headers[h]
+            resp.headers["Cache-Control"] = "no-store"
+            self._rewrite_plain_body(resp, new_body)
+            if not getattr(self, "_liteapp_hooked", False):
+                self._liteapp_hooked = True
+                logger.ok(liteapp.summary_line())
+        except Exception as e:                       # noqa: BLE001
+            logger.warn(f"🛰️ LiteApp 钩子注入失败（不影响正常播放）: {e}")
 
     # ---------- ③ JS 注入 ----------
     def _inject_js(self, flow: http.HTTPFlow):

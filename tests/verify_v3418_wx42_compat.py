@@ -34,6 +34,7 @@
 """
 import json
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -236,6 +237,38 @@ def main():
     check("D5 不再写「唯一可行的是回退 4.1」",
           "唯一可行的路" not in gs, "")
     check("D6 引导里有【还原】路径", "还原为微信默认" in gs, "")
+
+    # ★ v3.4.19：D1–D6 只扫了 gui.py —— pipeline.py 里「只能回退微信 4.1」
+    #   那句因此整整漏了一个版本：用户失败时先在日志里看到「建议降级微信」，
+    #   再在弹窗里看到「一键兼容 4.2」，两句话互相打脸。
+    #   文案漂移不分文件，守卫必须扫全包。
+    #   注意别把「小程序短剧的唯一可行方式」这类无关说法误判进来 ——
+    #   判据要绑在「降级」上，不是绑在「唯一可行」这个词上。
+    _bad = ("回退到 4.1", "协议层面的封堵", "这不是本软件的缺陷")
+    _rx = re.compile(r"回退.{0,8}4\.1|4\.1.{0,8}回退|降级.{0,8}微信")
+    # 否定说法不算违规：「不需要降级微信」正是我们要教的话。
+    _neg = ("不必", "不需", "无需", "不用", "不要", "别再", "切勿")
+    _hits = []
+    for _py in sorted((ROOT / "sphdl").glob("*.py")):
+        for _i, _line in enumerate(_py.read_text(encoding="utf-8",
+                                                 errors="replace").splitlines(), 1):
+            _s = _line.strip()
+            if _s.startswith("#"):        # 注释里复盘旧文案，不会传到用户眼前
+                continue
+            if any(_n in _line for _n in _neg):
+                continue
+            for _w in _bad:
+                if _w in _line:
+                    _hits.append(f"{_py.name}:{_i}:{_w}")
+            _m = _rx.search(_line)
+            if _m:
+                _hits.append(f"{_py.name}:{_i}:{_m.group(0)}")
+    check("D7 全包源码都不再教「只能降级微信 4.1」", not _hits, str(_hits[:4]))
+
+    ps = (ROOT / "sphdl" / "pipeline.py").read_text(encoding="utf-8")
+    check("D8 加密无钥匙时指向【🔧 微信 4.2 兼容】", "🔧 微信 4.2 兼容" in ps, "")
+    check("D9 并说明「不需要降级微信」", "不需要降级微信" in ps, "")
+    check("D10 补一句本机是否真的要关开关", "_wx42_hint()" in ps, "")
 
     print("\n== E. CLI 入口齐全 ==")
     ms = (ROOT / "main.py").read_text(encoding="utf-8")

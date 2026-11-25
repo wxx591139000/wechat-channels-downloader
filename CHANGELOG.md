@@ -14,6 +14,17 @@
 
 
 
+## [3.4.19] - 2026-11-25
+
+- 融合 ltaoo LiteApp 注入(P88) + 界面星号根治 + 修正「回退4.1」文案(P87)
+- 融合 ltaoo LiteApp 注入(P88) + 界面星号根治 + 修正「回退4.1」文案(P87)
+- **修 P87：能力已经升级，文案没跟上 —— 同一次失败里两句话互相打脸。** `pipeline.py` 在「加密但没钥匙」时仍输出「唯一可行：把微信回退到 4.1 及更早版本」「这不是本软件的缺陷，是协议层面的封堵」，而 v3.4.18 已证明有开关能一键切回网页渲染并实测可下载 —— 客户会先在日志里看到「建议降级微信」，再在弹窗里看到「一键兼容 4.2」。现改为指向【🔧 微信 4.2 兼容】并写明「不需要降级微信」
+- 失败日志追加**按本机实况**的一句：开关仍开着 → 直接告诉去哪点；已是网页渲染却仍缺钥匙 → 提示「多半是改完没完全退出微信，只关窗口不重启进程，liteapp 还在跑旧配置」。`status()` 有磁盘扫描，故整进程只探一次并缓存（一次播放会连续触发多个分片的失败）
+- 守卫补漏：`verify_v3418` 的文案守卫原来**只扫 `gui.py`**，`pipeline.py` 里那句旧结论因此整整漏过一个版本。现改为扫全包 `sphdl/*.py`（注释行与「不需要降级」这类否定说法豁免，避免误伤），并新增 D8~D10 锁住 pipeline 的引导、出处与缓存提示；用例 42 → 54
+- **融合 ltaoo/wx_channels_download 的 LiteApp 方案（PR #611，commit `faf36a3`）**：微信 4.2 的视频号由 `liteapp.weixin.qq.com` 的半屏小程序渲染，它从 `res.wx.qq.com/t/wx_fed/cdn_libs/res/libpag/<ver>/libpag(.min).js` 拉 libpag SDK —— 这条请求走代理且是纯 JS，可以在**末尾追加**运行时。新模块 `sphdl/liteapp.py`：只包不改地包住 `finderGetCommentDetail` / `finderPcFlow` / `finderGetRecommend` 等业务方法，把 `result.data.object`（内含 `objectDesc` 与 key）POST 到 `res.wx.qq.com/__sphdl/liteapp/capture`（代理 mock，CORS 只放行 liteapp 域）→ 复用原有 objectDesc 解析与下载解密链路。**不改微信配置、不用重启登录**；SDK 响应同时去掉 ETag/Last-Modified 并标 `no-store`（否则下次命中缓存，钩子又没了）。`handleFinder=false` 降级为兜底，启动嗅探时两条路一起告知用户
+- **界面上的 markdown 星号根治**：文案里写满 `**重点**` 想强调，但 Tk 的 Label / Text / 消息框都不认 markdown，用户看到的是「· **微信没有重启**（最常见）」。统一收口：68 处 `tk.Label` → `Lbl()`、80 处 `messagebox.*` → `mb`、日志 `push_log/_on_log` → `no_md()`；「用户使用说明」窗口例外，用 `insert_md()` + 字体 tag 做成**真粗体**（Windows 上 YaHei UI 无独立 bold 字重，必须显式 `tkfont.Font(weight="bold")` 并挂在 widget 上防 GC）。新增 `tests/verify_v3419_md_render.py`(29，含真建隐藏窗口验证 tag 覆盖范围与字体字重)
+- 新增 `tests/verify_v3420_liteapp_hook.py`(24，离线构造 mitmproxy flow)：断言 SDK 注入是**追加**不是替换、长度重算、ETag/no-store、幂等、304 不炸、同域其它 JS 不误伤、回传端点 CORS、条件头剥离，并用真实 fixture 的 objectDesc 走通「LiteApp钩子 → 捕获 → 带出 url + decode_key」
+
 ## [3.4.18] - 2026-11-24
 
 - 微信4.2 liteapp 渲染开关(P85) + 代理自污染断网根治(P86) + 用户使用说明改名与SOP + 退出微信先礼后兵

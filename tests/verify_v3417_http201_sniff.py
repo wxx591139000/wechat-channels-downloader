@@ -133,8 +133,10 @@ def main():
     pipe = (ROOT / "sphdl" / "pipeline.py").read_text(encoding="utf-8")
     gui = (ROOT / "sphdl" / "gui.py").read_text(encoding="utf-8")
     check("E1 pipeline 不再写「转发 → 复制链接」", "转发 → 复制链接" not in pipe)
-    check("E2 pipeline 点明「内部通道」这个真因", "内部通道" in pipe)
-    check("E3 pipeline 给出回退微信版本这条路", "回退" in pipe)
+    check("E2 pipeline 指明真因（liteapp 本地渲染，页面不走网络）",
+          "liteapp" in pipe and "内部通道" not in pipe)
+    check("E3 pipeline 给出 4.2 一键兼容这条路（不再劝降级微信）",
+          "4.2 兼容" in pipe and "不需要降级微信" in pipe)
     check("E4 gui 明确写出桌面「没有复制链接」", "没有" in gui and "复制链接" in gui)
     # ★ v3.4.18：E5 换了判据，不是放宽。
     #   v3.4.17 时 native 文案只会说「走内部通道、桌面没复制链接」——因为当时
