@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""v3.4.18 界面冒烟：两个自绘对话框能不能真的建出来、字对不对。
+"""界面冒烟：真建 Tk 窗口，验证「抓不到视频？」弹窗与「用户使用说明」窗口。
 
-为什么要单独一个测试：
-  文案守卫（verify_v3418 的 D 段）只读**源码文本**，证明不了运行时不会炸。
-  这两块界面是纯代码手搓的 Tk（不是 .ui 文件），一旦函数里拼错变量名 /
-  引用了不存在的属性，只有客户点到那一刻才会报错 —— 而这恰好是客户
-  「抓不到视频、正着急」的时候。
+为什么要有这个测试：
+  文案守卫只读**源码文本**，证明不了运行时不会炸。这两块界面是纯代码手搓
+  的 Tk（不是 .ui 文件），一旦拼错变量名/引用了不存在的属性，只有客户点到
+  那一刻才会报错 —— 而这恰好是客户「抓不到视频、正着急」的时候。
 
-  所以这里用**最小 shim** 直接调 App 的两个方法：
-    · _warn_capture_failed("native", …)  → 「抓不到视频？」弹窗（4.2 分支）
-    · _open_wx42_dialog()                → 「微信 4.2 兼容」窗口
-  并把 tk.Toplevel 换成**建好即 withdraw** 的子类：
+  ★ v3.4.24 起本测试还承担一条**产品承诺**：界面上不许再出现
+    「🔧 微信 4.2 兼容」按钮（2026-11-25 用户实测：说明书写的按钮，
+    界面上根本没有，也不需要）。所以这里不只测「弹窗不崩」，还测
+    「说明窗口里确实没有这个按钮、也没有这套说法」。
+
+  Toplevel 换成**建好即 withdraw** 的子类：
     ★ 绝不抢焦点、不弹到用户屏幕上（2026-11-24 曾因界面自动化抢焦点打断用户）。
 
 跑法（在 sphdl/ 下）：
@@ -56,6 +57,32 @@ def collect_text(w) -> str:
     return "\n".join(x for x in out if x)
 
 
+def collect_buttons(w) -> list:
+    """控件树里所有按钮的文字（tk.Button / ttk.Button 都算）。"""
+    out = []
+    try:
+        cls = w.winfo_class()
+        if cls in ("Button", "TButton"):
+            try:
+                out.append(str(w.cget("text")))
+            except Exception:                        # noqa: BLE001
+                pass
+        for c in w.winfo_children():
+            out.extend(collect_buttons(c))
+    except Exception:                                # noqa: BLE001
+        pass
+    return out
+
+
+class _Cfg:
+    """说明窗口关掉时要写回 `guide_auto_shown`，给个最小可用的假配置。"""
+
+    guide_auto_shown = True
+
+    def save(self):
+        return True
+
+
 class Shim:
     """只提供这两个方法真正用到的东西（不建整个 App，避免 8899/系统代理被动）。"""
 
@@ -63,16 +90,11 @@ class Shim:
         self.root = root
         self.logs = []
         self._capture_fail_win = None
-        self._wx42_win = None
+        self._guide_win = None
+        self.cfg = _Cfg()
 
     def push_log(self, kind, msg):
         self.logs.append((kind, msg))
-
-    def _wx42_apply(self, parent=None, ask_restart=True):      # 占位
-        return True
-
-    def _wx42_revert(self, parent=None):                       # 占位
-        return True
 
 
 def main():
@@ -105,59 +127,51 @@ def main():
         w1 = shim._capture_fail_win
         check("A1 弹窗已创建", w1 is not None and w1.winfo_exists())
         t1 = collect_text(w1) if w1 else ""
+        b1 = collect_buttons(w1) if w1 else []
         check("A2 标题点明是微信 4.2 换了显示方式",
               ("4.2" in t1) and ("换了视频号" in t1), "")
-        check("A3 给出【一键兼容 4.2】按钮", "一键兼容 4.2" in t1)
+        # ★ v3.4.24（本轮核心）：那个按钮下线了 —— 不许再有。
+        check("A3 不再给【一键兼容 4.2】按钮",
+              not any("4.2" in b and "兼容" in b for b in b1), str(b1))
+        check("A3b 正文也不再提这个按钮",
+              "一键兼容" not in t1 and "微信 4.2 兼容" not in t1, "")
         # ★ v3.4.21：文案改成用户向 —— 弹窗里不该再出现字段名/文件名。
         check("A4 不写实现细节（无 handleFinder / engineConfig / sphdl-bak）",
               not any(w in t1 for w in ("handleFinder", "engineConfig",
                                         "sphdl-bak")), "")
-        check("A5 说明会自动备份、可还原", "备份" in t1 and "还原" in t1)
+        check("A5 明说不用改微信任何设置", "不用改微信" in t1 or "不需要你改微信" in t1)
         check("A6 提醒必须退出微信重登", "退出微信" in t1)
-        check("A7 还原按钮名与实际按钮一致（还原为微信默认）",
-              "还原为微信默认" in t1 and "还原 4.2 兼容设置" not in t1)
-        check("A8 日志里写了诊断行", any("kind=native" in m for _, m in shim.logs),
+        check("A7 给了可执行的下一步（重开嗅探 + 复制日志）",
+              "启动嗅探" in t1 and "复制日志" in t1)
+        check("A8 界面上没有字面星号（`**` 必须渲染成真粗体）",
+              "**" not in t1, t1[:60].replace("\n", "|"))
+        check("A9 日志里写了诊断行", any("kind=native" in m for _, m in shim.logs),
               str(shim.logs[:1]))
         if w1:
             w1.destroy()
 
-        print("\n== B. 「微信 4.2 兼容」窗口 ==")
-        G.App._open_wx42_dialog(shim)
-        w2 = shim._wx42_win
-        check("B1 窗口已创建", w2 is not None and w2.winfo_exists())
+        print("\n== B. 4.2 兼容对话框已从代码里下线 ==")
+        for meth in ("_open_wx42_dialog", "_wx42_apply", "_wx42_revert"):
+            check(f"B1 App 上不再有 {meth}", not hasattr(G.App, meth))
+        check("B2 仍保留「退出微信」能力（弹窗按钮在用）",
+              hasattr(G.App, "_wx42_try_kill_wechat"))
+
+        print("\n== C. 「用户使用说明」窗口 ==")
+        G.App._open_guide(shim)
+        w2 = shim._guide_win
+        check("C1 说明窗口已创建", w2 is not None and w2.winfo_exists())
         t2 = collect_text(w2) if w2 else ""
-        # ★ v3.4.21：按钮随状态变化（旧版微信不该看到 4.2 专属操作）
-        from sphdl import wx42fix as _W
-        _st = _W.status()
-        _mode = _st.get("mode")
-        _has_bak = any(c.get("backup") for c in _st["configs"])
-        check("B2 主按钮只在需要时出现（liteapp 才有「关闭小程序渲染」）",
-              ("关闭小程序渲染" in t2) == (_mode == "liteapp"), f"mode={_mode}")
-        check("B3「还原」按钮只在有备份时出现",
-              ("还原为微信默认" in t2) == _has_bak, f"has_bak={_has_bak}")
-        check("B4 状态结论明确（旧版 / 网页 / 小程序 三选一）",
-              any(k in t2 for k in ("旧版微信", "网页方式", "小程序渲染")), "")
-        # 这两条只在"需要处理"的状态下才有意义；网页/旧版状态不该啰嗦
-        if _mode == "liteapp":
-            check("B5 liteapp：告知升级后可能被改回去、且会自动检查",
-                  ("改回去" in t2 or "重新下发" in t2)
-                  and ("检查" in t2 or "复查" in t2), "")
-            check("B6 liteapp：说明改前会自动备份", "自动备份" in t2, "")
-        else:
-            check("B5 无需处理的状态下不多给操作指引",
-                  "关闭小程序渲染" not in t2, f"mode={_mode}")
-            check("B6 无需处理的状态下给出明确结论",
-                  ("不需要" in t2 or "不用做" in t2), f"mode={_mode}")
+        b2 = collect_buttons(w2) if w2 else []
+        check("C2 底栏没有「微信 4.2 兼容」按钮",
+              not any("4.2" in b for b in b2), str(b2))
+        check("C3 正文也不提这个按钮",
+              "微信 4.2 兼容" not in t2, "")
+        check("C4 仍写明新旧微信都支持、工具自动识别",
+              "都支持" in t2 and "自动识别" in t2, "")
+        check("C5 明说不用改微信设置", "不用改微信" in t2, "")
+        check("C6 正文没有字面星号", "**" not in t2, "")
         if w2:
             w2.destroy()
-
-        print("\n== C. 重复打开不叠加窗口 ==")
-        G.App._open_wx42_dialog(shim)
-        first = shim._wx42_win
-        G.App._open_wx42_dialog(shim)
-        check("C1 第二次点击复用同一个窗口",
-              shim._wx42_win is first and first.winfo_exists())
-        first.destroy()
     finally:
         tk.Toplevel = _real_top
         try:

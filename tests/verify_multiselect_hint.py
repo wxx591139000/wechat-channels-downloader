@@ -56,10 +56,12 @@ if app is not None:
         txt = app.lbl_hint.cget("text")
         print(f"  提示文字：{txt}")
         # ★ 文案用"按住 Ctrl 再点"而不是"Ctrl+点击"（更口语，客户更易懂）
+        # ★ v3.4.24：提示条统一改成了简写「Ctrl+点 / Shift+点」（v3.4.21 起），
+        #   断言还只认「按住 Ctrl」「Ctrl+点击」→ 必红。按现有文案认全三种写法。
         check("M1b 含 Ctrl 多选说明",
-              ("按住 Ctrl" in txt) or ("Ctrl+点击" in txt))
+              any(w in txt for w in ("按住 Ctrl", "Ctrl+点击", "Ctrl+点")))
         check("M1c 含 Shift 连续选说明",
-              ("按住 Shift" in txt) or ("Shift+点击" in txt))
+              any(w in txt for w in ("按住 Shift", "Shift+点击", "Shift+点")))
         check("M1d 含「Ctrl+A」", "Ctrl+A" in txt)
         check("M1e 含单选说明（点一行）", "点一行" in txt or "点一行" in txt)
 

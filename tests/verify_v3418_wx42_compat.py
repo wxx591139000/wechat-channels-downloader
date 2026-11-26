@@ -230,7 +230,8 @@ def main():
 
     print("\n== D. 文案守卫：不能把「回退 4.1」当唯一出路 ==")
     gs = (ROOT / "sphdl" / "gui.py").read_text(encoding="utf-8")
-    check("D1 native 弹窗给出【一键兼容 4.2】", "一键兼容 4.2" in gs, "")
+    # ★ v3.4.24 反转：按钮已下线（客户从没在界面上见过它），改成"不许再出现"。
+    check("D1 native 弹窗不再给【一键兼容 4.2】按钮", "一键兼容 4.2" not in gs, "")
     # ★ v3.4.21 反转：这两条原先是"必须点明文件名"，现在按用户向原则
     #   改成"不许出现"—— 客户不需要知道改的是哪个 json、备份叫什么后缀。
     check("D2 用户可见文案不写 engineConfig 文件名",
@@ -240,7 +241,9 @@ def main():
     check("D4 说清「必须重启微信」", "重启微信" in gs, "")
     check("D5 不再写「唯一可行的是回退 4.1」",
           "唯一可行的路" not in gs, "")
-    check("D6 引导里有【还原】路径", "还原为微信默认" in gs, "")
+    # ★ v3.4.24：改微信配置这条入口整体下线，「还原为微信默认」也不该再出现
+    check("D6 不再教客户去点【还原为微信默认】",
+          "还原为微信默认" not in gs, "")
 
     # ★ v3.4.19：D1–D6 只扫了 gui.py —— pipeline.py 里「只能回退微信 4.1」
     #   那句因此整整漏了一个版本：用户失败时先在日志里看到「建议降级微信」，
@@ -270,8 +273,13 @@ def main():
     check("D7 全包源码都不再教「只能降级微信 4.1」", not _hits, str(_hits[:4]))
 
     ps = (ROOT / "sphdl" / "pipeline.py").read_text(encoding="utf-8")
-    check("D8 加密无钥匙时指向【🔧 微信 4.2 兼容】", "🔧 微信 4.2 兼容" in ps, "")
-    check("D9 并说明「不需要降级微信」", "不需要降级微信" in ps, "")
+    # ★ v3.4.24 反转：日志不能指向一个界面上不存在的按钮
+    check("D8 加密无钥匙时不再指向已下线的按钮",
+          "微信 4.2 兼容" not in ps, "")
+    check("D9 仍说明「不需要降级微信」",
+          "不需要降级微信" in ps or "不用降级微信" in ps, "")
+    check("D9b 给出三步真做法（退出微信 → 重开嗅探 → 复制日志）",
+          "退出微信" in ps and "启动嗅探" in ps and "复制日志" in ps, "")
     check("D10 补一句本机是否真的要关开关", "_wx42_hint()" in ps, "")
 
     print("\n== E. CLI 入口齐全 ==")
@@ -326,18 +334,22 @@ def main():
               not any("d0" in p for p in found), "")
 
     # ★ 只看 _wx42_try_kill_wechat 这一段：gui.py 里别处（清缓存）也有 taskkill /F
+    # ★ v3.4.24：`_wx42_apply` 已删，切片终点改用下一个仍在的函数名。
     _seg = gs.split("def _wx42_try_kill_wechat", 1)[-1].split(
-        "def _wx42_apply", 1)[0]
+        "def _purge_wx_cache_async", 1)[0]
     _plain = _seg.find('["taskkill", "/IM", nm]')
     _force = _seg.find('["taskkill", "/IM", nm, "/F"]')
     check("G5 退出微信先礼貌关闭再强杀（/F 在后面）",
           _plain != -1 and _force > _plain, f"plain={_plain} force={_force}")
     check("G6 进程探测按 GBK 解码（中文 Windows 不会静默变 False）",
           "_proc_alive" in gs and 'decode("gbk"' in gs, "")
-    check("G7 告知「升级后可能被改回去」且会自动检查",
-          ("改回去" in gs or "重新下发" in gs)
-          and ("检查" in gs or "复查" in gs), "")
-    check("G8 多份配置会一并处理并告知用户", "处配置" in gs, "")
+    # ★ v3.4.24：对话框下线后这两条承诺改由「启动嗅探时的日志」承担 ——
+    #   wx42fix.summary_line() 每次嗅探都读一遍配置，命中就在日志里说清楚。
+    _w42 = (ROOT / "sphdl" / "wx42fix.py").read_text(encoding="utf-8")
+    check("G7 每次启动嗅探都会复查 4.2 渲染状态并告知",
+          "_w42.status()" in gs and "_w42.summary_line()" in gs, "")
+    check("G8 多处配置会一并报出（不让客户自己去数）",
+          "处配置" in _w42, "")
 
     bad = [n for n, ok, _ in RESULTS if not ok]
     print("\n" + "=" * 60)

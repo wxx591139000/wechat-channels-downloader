@@ -124,8 +124,11 @@ def main():
     psrc = (ROOT / "sphdl" / "pipeline.py").read_text(encoding="utf-8")
     check("D1 无钥匙分支里做了 is_encrypted 判断",
           "if is_encrypted(head):" in psrc)
-    check("D2 报错文案说明「加密但没有钥匙」",
-          "视频是加密的，但没有解密钥匙" in psrc)
+    # ★ v3.4.24：文案已改成用户向（「这条视频没下成…钥匙拿不到」），
+    #   原断言绑旧字面 → 必红。按**要传达的信息**判，不绑具体措辞。
+    check("D2 报错文案说清「缺解密钥匙，存下来也打不开」",
+          ("钥匙拿不到" in psrc or "没有解密钥匙" in psrc)
+          and "打不开" in psrc)
     check("D3 报错后删掉残缺文件（不当成功）",
           "raw.unlink(missing_ok=True)" in psrc)
     check("D4 发出 failed 事件而不是 done",

@@ -123,8 +123,21 @@ seg = _func_src(gui, "_start_capture_watchdog")
 print(f"  _start_capture_watchdog 片段 {len(seg)} 字符")
 
 check("P1b 源码有 _wd_popup_shown 守卫", "_wd_popup_shown" in seg)
-check("P1c ★不再用 180 秒冷却", "< 180" not in seg,
-      "已移除")
+# ★ v3.4.24：原判据 `"< 180" not in seg` 太粗，撞上了 5436 行另一个语义完全
+#   不同的 `age < 180`（判断"最近 180 秒有页面活动"，与弹窗冷却无关）→ 假红。
+#   按**行为**重写：冷却变量 `_wd_last_warn` 只允许残留初始化，不许再参与比较。
+# ★ `_wd_last_warn` 仍被用来记时间戳（日志/排查用），纯赋值不算冷却；
+#   只有"读它做比较"才是旧冷却写法。
+import re as _re
+_rest = []
+for _ln in seg.splitlines():
+    if "_wd_last_warn" not in _ln or _ln.strip().startswith("#"):
+        continue
+    if _re.fullmatch(r"\s*self\._wd_last_warn\s*=\s*.+", _ln):
+        continue
+    _rest.append(_ln.strip())
+check("P1c ★弹窗不再用时间冷却（只看 _wd_popup_shown）",
+      not _rest, str(_rest[:2]))
 check("P2b ★守卫在 cap 判定之后（先判抓到再判弹过）",
       seg.find("if cap > 0:") < seg.find("if self._wd_popup_shown:"),
       f"cap={seg.find('if cap > 0:')} guard={seg.find('if self._wd_popup_shown:')}")

@@ -108,9 +108,12 @@ def test_units():
 
     # ④ 结构性断言：不许再出现手写 Content-Length 赋值（P65 同族）
     src = (ROOT / "sphdl" / "addon.py").read_text(encoding="utf-8")
-    check("源码：两处注入都调用 _rewrite_plain_body",
-          src.count("self._rewrite_plain_body(") == 2,
-          f"调用次数={src.count('self._rewrite_plain_body(')}")
+    # ★ v3.4.24：v3.4.19 新增了 LiteApp SDK 注入（第三条路径），而这条断言
+    #   写死 `== 2`，从那一版起必红（前几轮回归没跑到它）。按**行为**重写：
+    #   页面 HTML / JS / LiteApp SDK 三条注入路径都必须走同一个 helper。
+    _calls = src.count("self._rewrite_plain_body(")
+    check("源码：三条注入路径（bridge / JS / LiteApp SDK）都走 _rewrite_plain_body",
+          _calls == 3, f"调用次数={_calls}")
     # helper 里那一处是**正确**写法（已删 encoding、按明文算长度），
     # 只允许存在这一处；注入方法里再出现就是回退了。
     n_cl = src.count('headers["Content-Length"] = str(len(')

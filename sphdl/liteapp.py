@@ -215,7 +215,7 @@ def append_loader(js: bytes) -> bytes:
 def summary_line() -> str:
     """给 GUI/日志用的一句话。"""
     return ("🛰️ LiteApp 钩子已就绪：微信 4.2 小程序渲染下也能取到 objectDesc"
-            "（无需改微信配置；取不到时仍可用【🔧 微信 4.2 兼容】兜底）")
+            "（无需改微信配置；取不到时请把日志发给客服）")
 
 
 def selftest() -> list[tuple[str, bool, str]]:

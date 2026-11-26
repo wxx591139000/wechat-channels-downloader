@@ -100,8 +100,13 @@ print()
 print("=" * 74)
 print("K6 过程日志节流")
 print("=" * 74)
-check("K6a 只在特定轮次打日志",
-      "idle_rounds in (1, 2, 4, 8, 16)" in loop)
+# ★ v3.4.24：原断言绑的是 v3.4.22 之前的 `idle_rounds in (1,2,4,8,16)`
+#   —— 那次重写把"到底判定"改成双轨（有高度信号 8 轮 / 无信号 15 轮），
+#   日志节流换成两种：一次性 + 60 秒。按**现有行为**重写，不是放宽。
+check("K6a 「没找到窗口」按 60 秒节流（不能每拍刷屏）",
+      "no_win_warned >= 60" in loop)
+check("K6b 「原生渲染，改用滚轮」只提示一次",
+      "elif not warned_nojs" in loop and "warned_nojs = True" in loop)
 
 print()
 print("=" * 74)

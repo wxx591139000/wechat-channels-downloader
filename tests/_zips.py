@@ -42,3 +42,25 @@ def latest_zip(root, pattern: str = "*.zip"):
     """版本号最大的那个包；没有则 None。"""
     zs = all_zips(root, pattern)
     return zs[-1] if zs else None
+
+
+def latest_exe(root, app_name: str = "多平台视频下载器"):
+    """`dist/vX.Y.Z/<app_name>/<app_name>.exe` 里版本号最大的那个；没有则 None。
+
+    ★ 为什么需要（2026-11-25 复查）：几个 GUI 截图测试把路径写死成
+      `dist/v2.9.6/微信视频号下载器/...`，而产品在 v3.4.13 已改名
+      「多平台视频下载器」、目录名同步改了 —— 这些测试从此永远
+      「找不到 exe」直接退出，等于**守卫长期失效却没人发现**。
+      与 P79 同源：任何"写死旧版本目录/旧产品名"的取包方式都会静默过期。
+    """
+    dist = Path(root) / "dist"
+    if not dist.is_dir():
+        return None
+    cands = []
+    for d in dist.iterdir():
+        if not d.is_dir() or not _RX.search(d.name):
+            continue
+        exe = d / app_name / f"{app_name}.exe"
+        if exe.is_file():
+            cands.append((version_of(d), exe))
+    return max(cands)[1] if cands else None

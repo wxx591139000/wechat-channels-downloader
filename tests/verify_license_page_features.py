@@ -163,8 +163,10 @@ for label, codes, expect in (
     print(f"  {label:22s} → {texts}")
     ok = True
     for kw in expect:
-        # 该项必须显示 ✓
-        hit = any(kw in t and "✓" in t for t in texts)
+        # 该项必须显示"已授权"符号。★ v3.4.24：界面实际用的是 √（U+221A），
+        # 这条断言只认 ✓ → 从符号换掉那天起必红，属守卫失效。两种都认。
+        _DONE = ("✓", "√")
+        hit = any(kw in t and any(s in t for s in _DONE) for t in texts)
         check(f"A {label} → {kw}✓", hit, str([t for t in texts if kw in t]))
         ok &= hit
     # 反向：没买的必须 ✗

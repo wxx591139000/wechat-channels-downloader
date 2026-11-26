@@ -135,18 +135,21 @@ def main():
     check("E1 pipeline 不再写「转发 → 复制链接」", "转发 → 复制链接" not in pipe)
     check("E2 pipeline 指明真因（liteapp 本地渲染，页面不走网络）",
           "liteapp" in pipe and "内部通道" not in pipe)
-    check("E3 pipeline 给出 4.2 一键兼容这条路（不再劝降级微信）",
-          "4.2 兼容" in pipe and "不需要降级微信" in pipe)
+    # ★ v3.4.24 反转：界面上的「4.2 兼容」按钮已下线，日志不能再指向它。
+    check("E3 pipeline 给出可执行的路（不劝降级、不改微信设置、能发给客服）",
+          ("不需要降级微信" in pipe or "不用降级微信" in pipe)
+          and "退出微信" in pipe and "复制日志" in pipe)
     check("E4 gui 明确写出桌面「没有复制链接」", "没有" in gui and "复制链接" in gui)
     # ★ v3.4.18：E5 换了判据，不是放宽。
     #   v3.4.17 时 native 文案只会说「走内部通道、桌面没复制链接」——因为当时
     #   确实没有解法。v3.4.18 找到了 handleFinder 开关，native 文案改成讲
     #   「liteapp 本地渲染 + 拿不到 decode_key」并给出【一键兼容 4.2】。
-    #   守卫的**目的没变**：GUI 必须把真因写给用户、不能只说"没抓到"。
+    #   v3.4.24 那个按钮下线（客户从没在界面上见过它），文案改为给用户真能
+    #   自己做的三步。守卫的**目的没变**：GUI 必须把真因写给用户、不能只说"没抓到"。
     check("E5 gui native 文案点明真因（4.2 liteapp 本地渲染 / 拿不到 decode_key）",
           "liteapp" in gui and "decode_key" in gui)
-    check("E6 gui native 文案给出可点的解法（一键兼容 4.2）",
-          "一键兼容 4.2" in gui)
+    check("E6 gui native 文案给出用户自己能做到的步骤",
+          "启动嗅探" in gui and "复制日志" in gui and "一键兼容 4.2" not in gui)
 
     print("\n== F. 默认不把 finder-preview 响应写盘 ==")
     from sphdl.logger import logger

@@ -1121,8 +1121,10 @@ class SphAddon:
                                 logger.debug(f"🛰️ LiteApp 样本已落盘: {_dump.name}")
                             except Exception:            # noqa: BLE001
                                 pass
-                        logger.info("🛰️ LiteApp 回传已收到，但里面没有 objectDesc"
-                                    "（这条可能不是视频详情）")
+                        # ★ v3.4.24：内部信号只落文件日志，不弹到界面日志
+                        logger.log_file("info",
+                                        "LiteApp 回传已收到，但里面没有 objectDesc"
+                                        "（这条可能不是视频详情）")
                         continue
                     cmd = obj.get("cmdName") if isinstance(obj, dict) else None
                     if cmd:
@@ -2159,9 +2161,13 @@ class SphAddon:
             self._rewrite_plain_body(resp, new_body)
             if not getattr(self, "_liteapp_hooked", False):
                 self._liteapp_hooked = True
-                logger.ok(liteapp.summary_line())
+                # ★ v3.4.24：用户要求「新旧微信后台自动适配」—— 成功信号
+                #   不再弹到界面日志（对客户没有可执行信息），只落文件日志。
+                logger.log_file("ok", liteapp.summary_line())
         except Exception as e:                       # noqa: BLE001
-            logger.warn(f"🛰️ LiteApp 钩子注入失败（不影响正常播放）: {e}")
+            # 同理：注入失败也不打 warn 吓人（它不影响正常播放），留档即可。
+            logger.log_file("warn",
+                            f"LiteApp 钩子注入失败（不影响正常播放）: {e}")
 
     # ---------- ③ JS 注入 ----------
     def _inject_js(self, flow: http.HTTPFlow):

@@ -37,8 +37,13 @@ def mk_profile(root: Path, name: str, cache_mb: float, age_h: float,
     p.mkdir(parents=True, exist_ok=True)
     cd = p / "Cache" / "Cache_Data"
     cd.mkdir(parents=True, exist_ok=True)
-    n = max(1, int(cache_mb * 1024 * 1024 / 1024))     # 每个文件 1KB
-    blob = b"x" * 1024
+    # ★ v3.4.24：原来每个文件 1KB，造 8MB 要写 8192 个文件 × 3 个 profile
+    #   ≈ 2.4 万次 write —— 在机械盘/杀软实时扫描下能跑 1 分多钟，被超时打断后
+    #   测试看起来"无输出直接失败"。改成每文件 256KB，文件数少 256 倍，
+    #   判据（按总体积与最旧 mtime 判 stale）完全不变。
+    _CHUNK = 256 * 1024
+    n = max(1, int(cache_mb * 1024 * 1024 / _CHUNK))
+    blob = b"x" * _CHUNK
     for i in range(n):
         (cd / f"f{i:05d}").write_bytes(blob)
     old = time.time() - age_h * 3600

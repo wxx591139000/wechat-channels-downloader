@@ -15,11 +15,16 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-EXE_DIR = ROOT / "dist" / "v2.9.7" / "微信视频号下载器"
-EXE = EXE_DIR / "微信视频号下载器.exe"
-if not EXE.exists():
-    print(f"❌ 找不到 {EXE}")
+# ★ v3.4.24：路径写死 v2.9.7 + 旧产品名，改名后永远找不到（守卫失效）。
+#   改为按版本号取最新 dist（与 _zips.latest_exe 同一判据，P79 同源）。
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _zips import latest_exe                                    # noqa: E402
+
+EXE = latest_exe(ROOT)
+if not EXE:
+    print("❌ 找不到 exe（dist/vX.Y.Z/多平台视频下载器/ 下没有可执行文件）")
     sys.exit(1)
+EXE_DIR = EXE.parent
 
 _u = ctypes.windll.user32
 _g = ctypes.windll.gdi32

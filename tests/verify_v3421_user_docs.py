@@ -9,9 +9,9 @@
 覆盖：
   A. status() 三态（unsupported / web / liteapp）与「旧版不误改」
   B. 用户文档不许出现实现细节词与过期断言
-  C. 界面说明与手册口径一致（都讲版本支持、都指向同一个按钮）
+  C. 界面说明与手册口径一致（都讲版本支持、都不指向界面按钮）
   D. 文档里"点「X」"的按钮必须真实存在于代码
-  E. 三态下对话框给的按钮必须匹配（旧版不能出现 4.2 专属操作）
+  E. 4.2 兼容入口已下线（v3.4.24），后台能力仍在 CLI
 """
 import os
 import re
@@ -158,10 +158,13 @@ print("\n== C. 两处口径必须一致（客户可能只看过其中一处） =
 for label, text in (("界面说明", GUIDE), ("用户手册", MANUAL)):
     check(f"C1 {label} 说明新旧版都支持、工具自动识别",
           ("都支持" in text) and ("自动识别" in text), "")
-    check(f"C2 {label} 指向【🔧 微信 4.2 兼容】",
-          "微信 4.2 兼容" in text, "")
-    check(f"C3 {label} 提到改前备份/可还原",
-          ("备份" in text) and ("还原" in text), "")
+    # ★ v3.4.24 反转：说明书曾拿【🔧 微信 4.2 兼容】当唯一出路，而那个按钮
+    #   只在「用户使用说明」窗口底栏，客户从没看见过（2026-11-25 实测）。
+    #   现在方向反过来 —— 文档不许再提这个不存在的入口。
+    check(f"C2 {label} 不再提【🔧 微信 4.2 兼容】这个不存在的按钮",
+          "微信 4.2 兼容" not in text, "")
+    check(f"C3 {label} 明说不用改微信任何设置",
+          "不用改微信" in text, "")
 
 # ★ 用户明确要求：不要让人先判断"我是哪版微信"，工具自己认
 BAD_PICK = re.compile(r"(你是|如果你是|请选择|选择你|先确认你).{0,10}(4\.2|版本|新版|旧版)")
@@ -205,112 +208,70 @@ for label, text in (("界面说明", GUIDE), ("用户手册", MANUAL)):
         miss.append(w)
     check(f"D1 {label} 提到的按钮都真实存在", not miss, str(miss[:5]))
 
-# ─────────── E. 三态下对话框给的按钮必须匹配 ───────────
-print("\n== E. 对话框按钮随状态变化（旧版不给 4.2 专属操作） ==")
+# ─────────── E. 4.2 兼容入口已下线，能力仍在后台 ───────────
+print("\n== E. 界面上没有 4.2 兼容入口（v3.4.24），后台能力仍在 ==")
 
 import tkinter as tk                                             # noqa: E402
 
+from sphdl import gui as G                                       # noqa: E402
 
-class _HiddenTk(tk.Tk):
+check("E1 App 不再有 4.2 兼容对话框", not hasattr(G.App, "_open_wx42_dialog"))
+check("E2 App 不再有改微信配置的方法",
+      not hasattr(G.App, "_wx42_apply") and not hasattr(G.App, "_wx42_revert"))
+check("E3 仍保留「退出微信」（「抓不到」弹窗的按钮在用）",
+      hasattr(G.App, "_wx42_try_kill_wechat"))
+check("E4 wx42fix 兜底能力仍在（客服/CLI 用）",
+      all(hasattr(W, n) for n in ("status", "apply_fix", "revert_fix")))
+_gui_src = (ROOT / "sphdl" / "gui.py").read_text(encoding="utf-8")
+check("E5 源码里不再有 btn_wx42 控件", "btn_wx42" not in _gui_src)
+
+
+def _all_buttons(w):
+    """递归数每个按钮的文字（tk.Button 与 ttk.Button 都算）。"""
+    out = []
+    try:
+        if w.winfo_class() in ("Button", "TButton"):
+            try:
+                out.append(str(w.cget("text")))
+            except Exception:                                    # noqa: BLE001
+                pass
+        for c in w.winfo_children():
+            out.extend(_all_buttons(c))
+    except Exception:                                            # noqa: BLE001
+        pass
+    return out
+
+
+# 真建一次界面（隐藏窗口）—— 文档说「界面没有」，那就得真的没有
+G.RECORDS_FILE = _TMP / "records.json"
+_real_tk = G.tk.Tk
+
+
+class _HiddenTk(_real_tk):
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)
         self.withdraw()
 
 
-from sphdl import gui as G                                       # noqa: E402
-
-G.RECORDS_FILE = _TMP / "records.json"
 G.tk.Tk = _HiddenTk
-App = G.App()
-
-
-def _buttons(win):
-    out = []
-
-    def walk(w):
-        for c in w.winfo_children():
-            if c.winfo_class() == "Button":
-                try:
-                    out.append(c.cget("text"))
-                except Exception:                            # noqa: BLE001
-                    pass
-            walk(c)
-
-    walk(win)
-    return out
-
-
-def _open_with(stub):
-    """用假 status 打开对话框，返回窗口里的按钮文案。"""
-    try:
-        if getattr(App, "_wx42_win", None) is not None:
-            App._wx42_win.destroy()
-    except Exception:                                        # noqa: BLE001
-        pass
-    App._wx42_win = None
-    orig = W.status
-    W.status = lambda: stub
-    try:
-        App._open_wx42_dialog()
-        win = getattr(App, "_wx42_win", None)
-        texts = _buttons(win) if win is not None else []
-        if win is not None:
-            win.destroy()
-        App._wx42_win = None
-        return texts
-    finally:
-        W.status = orig
-
-
-_applied = {"texts": None}
 try:
-    App._open_wx42_dialog()          # 先真开一次，确认能建出来
-    check("E0 本机状态下对话框能建出来",
-          getattr(App, "_wx42_win", None) is not None, "")
+    App = G.App()
     try:
-        App._wx42_win.destroy()
-    except Exception:                                        # noqa: BLE001
-        pass
-    App._wx42_win = None
-except Exception as e:                                       # noqa: BLE001
+        _btns = _all_buttons(App.root)
+        check("E6 主界面没有任何 4.2 兼容按钮",
+              not any("4.2" in b and "兼容" in b for b in _btns),
+              str(_btns)[:160])
+    finally:
+        try:
+            App.root.destroy()
+        except Exception:                                        # noqa: BLE001
+            pass
+except Exception as e:                                           # noqa: BLE001
     import traceback
     traceback.print_exc()
-    check("E0 本机状态下对话框能建出来", False, f"{type(e).__name__}: {e}")
-
-_t_unsup = _open_with({"applies": False, "needed": False, "liteapp": False,
-                       "mode": "unsupported", "configs": [],
-                       "note": "旧版微信，不需要处理"})
-check("E1 旧版：不给「关闭小程序渲染」",
-      not any("关闭小程序渲染" in t for t in _t_unsup), str(_t_unsup))
-check("E2 旧版：不给「还原为微信默认」",
-      not any("还原为微信默认" in t for t in _t_unsup), str(_t_unsup))
-check("E3 旧版：仍能关闭窗口",
-      any(t.strip() == "关闭" for t in _t_unsup), str(_t_unsup))
-
-_t_lite = _open_with({"applies": True, "needed": True, "liteapp": True,
-                      "mode": "liteapp",
-                      "configs": [{"path": "x", "flag": True,
-                                   "backup": "", "mtime": 0}],
-                      "note": "liteapp"})
-check("E4 4.2 小程序渲染：给「关闭小程序渲染」",
-      any("关闭小程序渲染" in t for t in _t_lite), str(_t_lite))
-check("E5 没有备份时不给「还原」",
-      not any("还原为微信默认" in t for t in _t_lite), str(_t_lite))
-
-_t_web_bak = _open_with({"applies": True, "needed": False, "liteapp": False,
-                         "mode": "web",
-                         "configs": [{"path": "x", "flag": False,
-                                      "backup": "x.sphdl-bak", "mtime": 0}],
-                         "note": "web"})
-check("E6 网页渲染且有备份：给「还原为微信默认」",
-      any("还原为微信默认" in t for t in _t_web_bak), str(_t_web_bak))
-check("E7 网页渲染：不再给「关闭小程序渲染」",
-      not any("关闭小程序渲染" in t for t in _t_web_bak), str(_t_web_bak))
-
-try:
-    App.root.destroy()
-except Exception:                                            # noqa: BLE001
-    pass
+    check("E6 主界面没有任何 4.2 兼容按钮", False, f"{type(e).__name__}: {e}")
+finally:
+    G.tk.Tk = _real_tk
 
 # ═══════════════ F. CA 证书 SOP（docx 源 + 随包 PDF） ═══════════════
 print()

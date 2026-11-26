@@ -22,14 +22,17 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-EXE = ROOT / "dist" / "v2.9.6" / "微信视频号下载器" / "微信视频号下载器.exe"
-if not EXE.exists():
-    # 找最新版本目录
-    cands = sorted(ROOT.glob("dist/v2.9.*/微信视频号下载器/微信视频号下载器.exe"))
-    EXE = cands[-1] if cands else None
+# ★ v3.4.24：原来写死 `dist/v2.9.*/微信视频号下载器/...`，而产品在 v3.4.13
+#   已改名「多平台视频下载器」、目录名同步改了 —— 这条测试从此永远
+#   「找不到 exe」直接退出，守卫长期失效。改按版本号取最新 dist 目录（P79 同源）。
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _zips import latest_exe                                    # noqa: E402
+
+EXE = latest_exe(ROOT)
+EXE_DIR = EXE.parent if EXE else None
 
 if not EXE or not EXE.exists():
-    print("❌ 找不到 exe")
+    print("❌ 找不到 exe（dist/vX.Y.Z/多平台视频下载器/ 下没有可执行文件）")
     sys.exit(1)
 
 _user32 = ctypes.windll.user32
@@ -74,7 +77,9 @@ def find_window(keyword, timeout=30):
     return None
 
 
-win = find_window("视频号下载器")
+# ★ v3.4.24：产品在 v3.4.13 已改名「多平台视频下载器」，窗口标题里不再有
+#   「视频号下载器」→ 这里永远找不到窗口（又是改名后判据没跟上，P79 同源）。
+win = find_window("视频下载器")
 if not win:
     print("❌ 没找到窗口")
     proc.terminate()

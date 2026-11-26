@@ -351,10 +351,11 @@ def summary_line() -> str:
     if not st["applies"]:
         return ""
     if st["liteapp"]:
+        # ★ v3.4.24：界面上的「4.2 兼容」按钮已下线，这句话不能再指向它。
         return ("🩺 检测到微信 4.2 的「视频号 liteapp 渲染」仍开着（"
                 f"{len(st['configs'])} 处配置 handleFinder=true）—— "
-                "这种模式下视频号页面不走网络，抓不到解码钥匙。"
-                "点【一键兼容 4.2】可切回网页渲染（会自动备份，可随时还原）。")
+                "这种模式下视频号页面不走网络、取不到解码钥匙；"
+                "本工具会自动挂 LiteApp 钩子绕过它，你不用改微信任何设置。")
     return ""
 
 

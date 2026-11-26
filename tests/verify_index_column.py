@@ -126,7 +126,9 @@ print("=" * 74)
 txt = app.lbl_hint.cget("text")
 print(f"  提示条内容：\n  {txt}")
 check("N5a 含「反选」", "反选" in txt)
-check("N5b 解释了反选含义", "没选的变选中" in txt or "变选中" in txt)
+# ★ v3.4.24：提示条把解释压成了「「反选」＝选中反转」，断言只认旧说法 → 必红。
+check("N5b 解释了反选含义",
+      any(w in txt for w in ("变选中", "没选的", "选中反转")))
 check("N5c 仍含 Ctrl 说明", "Ctrl" in txt)
 check("N5d 仍含 Shift 说明", "Shift" in txt)
 check("N5e 仍含全选说明", "全选" in txt)

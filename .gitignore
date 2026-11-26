@@ -22,6 +22,7 @@ __pycache__/
 #   ★ 现在 dist/ **全部忽略、无任何例外**，绝不要再加 `!dist/...` 规则。
 build/
 build_tmp_release/
+build_old_*/
 build_v11/
 build_v111/
 build_v12/
@@ -31,6 +32,9 @@ dist_v12/
 dist/v11-stage/
 dist/v12-stage/
 dist/*
+
+# 就地改文档时留的备份（回滚材料，不入库）
+docs/*.bak-*
 
 # 测试临时文件
 tests/_smoke/

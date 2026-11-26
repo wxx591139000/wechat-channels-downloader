@@ -136,14 +136,18 @@ try:
 
     cols = app.tree["columns"]
     check("U3a ★清单有 platform 列", "platform" in cols, str(cols))
-    check("U3b 列顺序：状态/标题/来源/大小/捕获方式/时间/文件",
-          tuple(cols) == ("status", "title", "platform", "size", "source",
-                          "time", "file"), str(cols))
-    # 检查单元格内容
+    # ★ v3.4.24：列表后来加了「序号 / 点赞 / 发布时间」三列，而这条断言与下面
+    #   取单元格的位置索引都还按旧 7 列写 —— 加一列就全错位（本次就是这么红的：
+    #   取到的是标题当来源）。按**列名**取值，以后再加列也不会假红。
+    check("U3b 列顺序：序号/状态/标题/来源/大小/捕获方式/点赞/时间/发布/文件",
+          tuple(cols) == ("no", "status", "title", "platform", "size", "source",
+                          "like", "time", "pub", "file"), str(cols))
+    _idx = {c: i for i, c in enumerate(cols)}
+    _i_title, _i_plat = _idx.get("title", 2), _idx.get("platform", 3)
     cells = {}
     for iid in app.tree.get_children():
         v = app.tree.item(iid, "values")
-        cells[v[1]] = v[2]
+        cells[str(v[_i_title])] = str(v[_i_plat])
     has_vc = any("视频号" in str(x) for x in cells.values())
     has_mp = any("公众号" in str(x) for x in cells.values())
     check("U3c ★来源列显示「视频号」", has_vc, str(list(cells.values())[:3]))
