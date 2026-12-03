@@ -105,6 +105,14 @@ def scan(root=None) -> list:
             total += b
             newest = max(newest, m)
         age = (now - newest) if newest else 0.0
+        # ★ v3.4.25（2026-12-03 真机）：**只看 mtime 判不出「缓存正在被使用」**。
+        #   Chromium 命中缓存时会回写索引/元数据，于是 Cache 目录的 mtime
+        #   每个会话都在刷新 —— 一个 64MB、天天被读的缓存，age 永远是 0，
+        #   永远不 stale，清理永远不触发，页面永远走缓存，钩子永远挂不上。
+        #   实测：2026-12-03 客户机器 age=0.0 / stale=False，而当天日志里
+        #   channels.weixin.qq.com 的 HTML 请求 0 次、只有裸流兜底。
+        #   所以这里保留 mtime 判据（能捞到"彻底没用过"的老缓存），
+        #   另外由调用方按**症状**兜底：连续 90 秒有播放却没钩子 → force=True。
         stale = (total >= STALE_MIN_BYTES
                  and (newest == 0.0 or age >= STALE_MIN_AGE_SEC))
         out.append({
@@ -155,14 +163,17 @@ def _prune_bak(profile: Path):
         pass
 
 
-def purge(profiles=None, kill: bool = True) -> dict:
+def purge(profiles=None, kill: bool = True, force: bool = False) -> dict:
     """把指定（默认=所有 stale 的）profile 的 Cache 目录改名备份。
+
+    force=True 时**无视 stale 判定**，把传进来的全清 —— 给「页面一直读缓存、
+    一个请求都不发」那种死结用（见 scan() 的注释）。
 
     返回 {"purged": [profile...], "failed": [(profile, reason)...],
           "killed": n, "freed_mb": x}
     """
     targets = [p for p in (profiles if profiles is not None else scan())
-               if (p.get("stale") if isinstance(p, dict) else True)]
+               if force or (p.get("stale") if isinstance(p, dict) else True)]
     res = {"purged": [], "failed": [], "killed": 0, "freed_mb": 0.0}
     if not targets:
         return res

@@ -5740,8 +5740,16 @@ class App:
             self.push_log("warn", "微信没能自动退出，请手动在托盘右键 → 退出后重试")
         return done
 
-    def _purge_wx_cache_async(self):
-        """后台清理微信 4.x（xwechat）的网页缓存（v3.4.13）。
+    def _purge_wx_cache_async(self, force: bool = False):
+        """后台清理微信 4.x（xwechat）的网页缓存（v3.4.13 / v3.4.25）。
+
+        force=True：**无视「缓存是否陈旧」直接清**。用于症状兜底 ——
+        页面明明在播放、代理却一次 HTML 都没收到，说明页面在读本地缓存。
+        为什么必须靠症状而不是靠 mtime：Chromium 每次命中缓存都会回写元数据，
+        Cache 目录的 mtime 一直被刷新，于是「天天被读的 64MB 缓存」age 永远
+        是 0，`stale` 永远是 False，v3.4.13 的自动清理从来没真正跑起来过
+        （2026-12-03 客户机器实测：age=0.0 / stale=False，日志里
+        channels.weixin.qq.com 的 HTML 请求 0 次，全是裸流兜底）。
 
         ★ 为什么必须做：微信 4.2 的视频号窗口把页面 HTML/JS 写进
           `%APPDATA%\\Tencent\\xwechat\\radium\\web\\profiles\\webview_*\\Cache`，
@@ -5759,15 +5767,23 @@ class App:
         def _work():
             try:
                 from . import wxwebcache
-                stale = [it for it in wxwebcache.scan() if it["stale"]]
-                if not stale:
-                    return
+                items = wxwebcache.scan()
+                stale = items if force else [it for it in items if it["stale"]]
                 mb = sum(it["bytes"] for it in stale) / 1048576
-                self.push_log(
-                    "info",
-                    f"🧹 检测到视频号页面缓存 {mb:.0f}MB 已长时间未更新"
-                    "——页面会直接读磁盘、不发网络请求，钩子没地方挂，正在清理…")
-                res = wxwebcache.purge(stale)
+                if not stale or mb < 1.0:      # 没东西可清就别劳师动众
+                    return
+                if force:
+                    self.push_log(
+                        "info",
+                        f"🧹 视频号页面一直没走网络（被本地缓存接管，{mb:.0f}MB）"
+                        "—— 正在强制清一次缓存（有备份、可回滚）。清完请重新点开"
+                        "「视频号」播放，这次页面会走网络，钩子能挂上。")
+                else:
+                    self.push_log(
+                        "info",
+                        f"🧹 检测到视频号页面缓存 {mb:.0f}MB 已长时间未更新"
+                        "——页面会直接读磁盘、不发网络请求，钩子没地方挂，正在清理…")
+                res = wxwebcache.purge(stale, kill=True, force=force)
                 if res["purged"]:
                     self.push_log(
                         "ok",
@@ -5807,6 +5823,8 @@ class App:
                 except Exception:
                     pass
                 self._start_capture_watchdog()
+                # ★ v3.4.25：新一轮嗅探允许再走一次「症状兜底强制清缓存」
+                self._cache_force_purged = False
                 # ★ v3.4.13：清掉微信 4.x 的网页缓存（否则视频号页面从磁盘加载，
                 #   一个请求都不发 → 钩子无处可挂 → 客户「有播放但捕获 0 个」）。
                 #   后台线程做，绝不阻塞 UI（里面有 taskkill + 文件改名）。
@@ -8796,6 +8814,14 @@ class App:
                 "让页面重新走网络加载、代理自动注入钩子；\n"
                 "新版会自动把缓存页面改成重新加载，日志里会看到"
                 "「🧩 视频号页面命中本地缓存 → 已改为强制重新加载」。")
+            # ★ v3.4.25：光提醒不够 —— 页面既然整个在缓存里，客户「关掉再打开」
+            #   仍旧读缓存（Chromium 命中即刷新 mtime，stale 判据永远为假，
+            #   v3.4.13 的自动清理一次都没触发过）。这里按**症状**兜底：
+            #   确实在播放却没有钩子 → 直接 force 清一次（备份可回滚），
+            #   并在日志里让他重开视频号。每轮嗅探只清一次，绝不反复动文件。
+            if not getattr(self, "_cache_force_purged", False):
+                self._cache_force_purged = True
+                self._purge_wx_cache_async(force=True)
         if not streaming or bridge_age < 90:
             self._hook_warned = False
         # ★ v2.0.19「零流量」主动诊断：启动嗅探 60s 后仍无任何流量经过代理。

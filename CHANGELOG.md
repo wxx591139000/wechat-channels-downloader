@@ -2,6 +2,16 @@
 
 本项目遵循语义化版本（SemVer）。版本单一事实源：`sphdl/__init__.py` 的 `__version__`。
 
+## [3.4.25] - 2026-12-03
+
+- **修 P96：v3.4.13 起就写好的「自动清微信网页缓存」，一次都没真正跑起来过。** 客户反馈「v3.4.24 抓不到视频，3.4.23 能用」。核查后确认**与 3.4.24 的代码无关**（该版只改文案/按钮/日志级别）；真因是微信 4.2 的视频号页面**整页读本地缓存、一个网络请求都不发**，代理看不到 `channels.weixin.qq.com` 的 HTML，bridge 钩子没有地方挂，只能走「裸流兜底」→ 列表里全是 `(无描述)`、赞=0、下载拿不到 `decode_key`
+- **死结在哪**：`wxwebcache.scan()` 用「缓存目录里最新文件的 mtime」判陈旧（≥6 小时才算 stale）。但 Chromium **每次命中缓存都会回写元数据**，一个天天被读的 64MB 缓存 `age` 永远是 0、`stale` 永远是 False —— 于是「清一次 + no-store 永久修复」这条链路的**前半步从没执行过**
+- **现场证据**：`scan()` 返回 `{bytes: 64.5MB, age_h: 0.0, stale: False}`；日志里 `页面注入 0 次`、`channels.weixin.qq.com` 的 HTML 请求 0 次；手工强制清掉那 64.5MB 后，客户重新打开视频号，**同一条流立刻变成** `🎬 捕获到视频（bridge钩子）: 原声感受！… | oid=1506636619… 赞=100002`（14 条带标题/点赞的记录），无需升级任何东西
+- **修法（症状兜底，不靠 mtime 猜）**：`_hook_watchdog` 判定「连续 90 秒有播放 + 无钩子」时，直接 `_purge_wx_cache_async(force=True)` —— 无视 stale 清一次（`Cache` / `Code Cache` 改名 `.bak-时间戳`，可回滚），每轮嗅探最多一次（`_cache_force_purged` 闸门，启动嗅探时重置），并在日志里让客户重开视频号
+- `wxwebcache.purge()` 增加 `force` 参数；`scan()` 保留 mtime 判据（仍能捞「彻底没用过的老缓存」）但把这条致命局限写进注释
+- 安全边界不变：只动 `Cache` / `Code Cache`，`Local Storage` / `IndexedDB` / `Network` 一律不碰；只重命名不删除；先 `taskkill WeChatAppEx.exe` 释放占用（不动 `Weixin.exe`，登录态与聊天记录不受影响）
+- **守卫**：`tests/verify_v3425_cache_force_purge.py`（19 项）—— 用临时 profile 复现「6MB 刚写过 → stale=False」，验证默认清理跳过、force 清掉、登录态目录原样、`.bak` 可回滚；再从源码盯住「90 秒无钩子必须调 force」「一次性闸门」「每轮重置」
+
 ## [server] 2026-12-03 — 发码后台登录页改成「浏览器能自动填充 + 记住设备」
 
 > 本次**只改服务端**（`server/sphdl_admin.py`），客户端版本仍是 `3.4.24`，
