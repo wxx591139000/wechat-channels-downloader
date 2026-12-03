@@ -2,6 +2,42 @@
 
 本项目遵循语义化版本（SemVer）。版本单一事实源：`sphdl/__init__.py` 的 `__version__`。
 
+## [server] 2026-12-03 — 发码后台登录页改成「浏览器能自动填充 + 记住设备」
+
+> 本次**只改服务端**（`server/sphdl_admin.py`），客户端版本仍是 `3.4.24`，
+> 不需要重新打包 zip；用户侧无需任何操作，刷新一次登录页即生效。
+
+**起因**（用户原话）：「希望在安卓手机访问发码平台，进行登录时不用每次输入密码，
+手机浏览器明明已经保存了密码，但现在每次登录发码平台还让我手动输入。」
+
+**根因**（P95）：登录表单只有一个口令栏、没有账号栏，且口令栏挂着 `autofocus`。
+密码库按「账号 + 口令」成对保存/匹配，只有口令栏的表单存下来是一条没有用户名的
+记录，回访时匹配不上 → 永远不填；`autofocus` 又让键盘抢在填充气泡之前弹出。
+另有一半原因在后端：会话只存进程内存 + 12 小时过期，**每次部署重启全员掉线**。
+
+**改动**
+
+- `_login_form()` 重写：账号栏 `autocomplete="username"`、口令栏
+  `autocomplete="current-password"`、去掉 `autofocus`、`id="loginform"`、
+  显式 `type="submit"`、`autocapitalize/autocorrect/spellcheck` 全关
+- 账号栏**默认留空**（`placeholder="admin（可留空）"`）—— 预填值会参与密码库的
+  用户名匹配，历史条目若是空用户名会直接匹配失败；留空时浏览器反而能填
+- 「记住这台设备」默认勾选 → Cookie `Max-Age=30 天`；不勾仍是 12 小时
+- 会话落盘 `data/sessions.json`（`0600` 原子写），启动 `_load_sessions()` 恢复，
+  **重启服务不再把人踢下线**
+- 登出同时删除服务端 sid（原来只清浏览器 Cookie，服务端那条在 TTL 内仍有效）
+- 口令错误时回填刚提交的账号（浏览器靠账号匹配，回填错会一直填不上）
+- 新增环境变量 `SPHDL_ADMIN_TOKEN_FILE` / `SPHDL_ADMIN_SESS_FILE`，
+  让守卫测试能起一个不碰生产口令与会话的临时实例
+
+**已验证（线上 `127.0.0.1:3011` + 公网 `sphdl-admin.zhuanlu.xyz` 两路）**：
+登录页含 `autocomplete="username"` / `current-password`、无 `autofocus`；
+登录返回 `Max-Age=2592000`；带 Cookie 进首页 200；`sessions.json` 权限 `0600`；
+登出后该 sid 从磁盘消失。守卫 `tests/verify_admin_login_autofill.py` 24/24。
+
+**已部署**：`scp` 覆盖 `/opt/sphdl-admin/sphdl_admin.py` 并重启，
+`systemctl is-active sphdl-admin` = active；旧文件留 `.bak-20261203_092753`。
+
 ## [3.4.24] - 2026-11-25
 
 - **修 P94：说明书写的按钮，界面上根本没有。** 用户实测反馈：「『窗口左下角【🔧 微信 4.2 兼容】』不符合实情，界面没有该按钮，也不需要有该按钮」。核查属实 —— 那个按钮自 v3.4.18 起只挂在**「用户使用说明」这个次级窗口的底栏**，主界面从来没有；客户没点开说明窗口就永远见不到它，而手册却把它写成 4.2 的唯一出路

@@ -35,6 +35,7 @@ dist/*
 
 # 就地改文档时留的备份（回滚材料，不入库）
 docs/*.bak-*
+server/*.bak-*
 
 # 测试临时文件
 tests/_smoke/

@@ -38,7 +38,10 @@ BASE = Path(__file__).resolve().parent
 DATA = BASE / "data"
 DATA.mkdir(parents=True, exist_ok=True)
 LEDGER = DATA / "licenses.jsonl"
-TOKEN_FILE = BASE / ".admin_token"
+# ★ 2026-12-03：允许用环境变量把「口令文件 / 会话文件」指到别处 ——
+#   守卫测试要能起一个**不碰生产**的实例（否则测试会写脏真会话）。
+TOKEN_FILE = Path(os.environ.get("SPHDL_ADMIN_TOKEN_FILE")
+                  or (BASE / ".admin_token"))
 LIC_DB = Path("/opt/sphdl-license/data/license.db")
 # ★ v2.2.3：话术库（预定义套路词 + 各版本网盘链接，可编辑）
 SNIPPETS = DATA / "snippets.json"
@@ -87,7 +90,43 @@ NO_TIER_LABEL = {PRODUCT_MP: "公众号视频版（不分档）",
                  PRODUCT_MINIAPP: "小程序短剧下载（不分档）"}
 
 SESSION = {}          # sid -> 过期时间戳
-SESSION_TTL = 12 * 3600
+SESSION_TTL = 12 * 3600              # 不勾「记住这台设备」时的会话时长
+# ★ 2026-12-03：勾「记住」的手机给 30 天。诉求原话——「在安卓手机访问发码平台，
+#   登录时不用每次输入密码」。「每次都得重登」一半是自动填充不生效、另一半是
+#   12 小时就过期 + 服务一重启内存里的会话全丢。
+SESSION_TTL_LONG = 30 * 24 * 3600
+SESS_FILE = Path(os.environ.get("SPHDL_ADMIN_SESS_FILE")
+                  or (DATA / "sessions.json"))   # 会话落盘，重启不掉线
+
+
+def _load_sessions():
+    """启动时恢复未过期的会话。
+
+    ★ 进程内存存 sid 的话，`systemctl restart` 一次 = 所有人被登出，
+      而部署发版必然重启 —— 这也是「老让我输口令」的一个来源。
+    """
+    try:
+        raw = json.loads(SESS_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return
+    now = time.time()
+    for sid, exp in (raw or {}).items():
+        if isinstance(exp, (int, float)) and exp > now:
+            SESSION[sid] = float(exp)
+
+
+def _save_sessions():
+    """原子写 + 0600：sid 是免密凭据，不能给别的用户读。"""
+    try:
+        SESS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = SESS_FILE.with_suffix(".tmp")
+        now = time.time()
+        tmp.write_text(json.dumps({k: v for k, v in SESSION.items() if v > now}),
+                       encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        tmp.replace(SESS_FILE)
+    except Exception:
+        pass
 
 
 def _secret() -> bytes:
@@ -677,6 +716,12 @@ button.gray{background:#e5e7eb;color:#374151}
 .item{border-bottom:1px solid #f3f4f6;padding:12px 0;font-size:14px}
 .item:last-child{border-bottom:none}
 .item b{color:#111827}
+/* ★ 2026-12-03：登录页「记住这台设备」—— 复选框和文字要同一行，
+   否则继承 label{display:block} 后复选框会独占一行、文字掉到下一行。 */
+label.rem{display:flex;align-items:center;gap:9px;margin:14px 0 0;
+          font-size:14px;color:#374151;cursor:pointer;user-select:none;
+          line-height:1.35}
+label.rem span{flex:1}
 .meta{color:#6b7280;font-size:12.5px;margin-top:3px}
 .mono{font-family:Consolas,monospace;font-size:12.5px;word-break:break-all}
 .tag{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11.5px;
@@ -845,6 +890,48 @@ def nav_on(idx: int) -> str:
     return NAV.format(*["on" if i == idx else "" for i in range(4)])
 
 
+def _login_form(err: str = "", uname: str = "", keep: bool = True) -> str:
+    """登录页表单（手机浏览器自动填充的关键，别随手简化）。
+
+    ★ 2026-12-03 重写。旧版只有一个 `<input type="password" name="pw" autofocus>`，
+    三个坑叠在一起，导致「浏览器明明存了口令，每次还得手打」：
+      ① **没有账号栏** —— Chrome / Edge / 三星浏览器的密码库按「账号 + 口令」
+         配对保存；只有口令栏的表单存下来是一条没有用户名的记录，回访时
+         匹配不上表单，于是不填；
+      ② **autofocus** —— 一进页面就抢焦点、弹键盘，自动填充气泡被键盘顶掉；
+      ③ 没有 autocomplete 提示，浏览器只能靠猜。
+    现在补上账号栏 + autocomplete=username/current-password + 去掉 autofocus +
+    明确的 type=submit，「记住这台设备」默认勾选。
+
+    ★ 账号栏**默认留空、不预填**：手机上早先存下的那条记录很可能是「没有用户名」
+      的（旧表单只有口令栏），预填一个值会让 Chrome 拿它去匹配用户名，
+      反而匹配不上、还是不填。留空时浏览器直接把这站点的口令填进来。
+
+    注意：**服务端只校验口令，账号栏填什么都行**（不引入第二个密码）。
+    它存在的意义只是让浏览器认出「这是一个登录表单、口令要跟这个账号配」。
+    """
+    err_html = f"<div class='err'>{html.escape(err)}</div>" if err else ""
+    checked = " checked" if keep else ""
+    return f"""
+<div class="card"><h3>请输入管理口令</h3>
+{err_html}
+<form method="post" action="/login" id="loginform" autocomplete="on">
+<label for="u">账号</label>
+<input id="u" name="u" type="text" value="{html.escape(uname)}"
+       placeholder="admin（可留空）"
+       autocomplete="username" autocapitalize="off" autocorrect="off"
+       spellcheck="false" enterkeyhint="next">
+<label for="pw">口令</label>
+<input id="pw" name="pw" type="password" autocomplete="current-password"
+       autocapitalize="off" autocorrect="off" spellcheck="false"
+       enterkeyhint="go" required>
+<label class="rem"><input type="checkbox" name="remember" value="1"{checked}>
+<span>记住这台设备（30 天免输入口令）</span></label>
+<button type="submit">登录</button></form>
+<p class="meta" style="margin-top:10px">口令在服务器 /opt/sphdl-admin/.admin_token</p>
+</div>"""
+
+
 class H(BaseHTTPRequestHandler):
     server_version = "sphdl-admin/1.0"
 
@@ -902,13 +989,7 @@ class H(BaseHTTPRequestHandler):
         return False
 
     def _need_login(self):
-        self._send(200, page("登录", f"""
-<div class="card"><h3>请输入管理口令</h3>
-<form method="post" action="/login">
-<label>口令</label><input type="password" name="pw" autofocus>
-<button>登录</button></form>
-<p class="meta" style="margin-top:10px">口令在服务器 /opt/sphdl-admin/.admin_token</p>
-</div>"""))
+        self._send(200, page("登录", _login_form()))
 
     def _token(self) -> str:
         try:
@@ -925,6 +1006,13 @@ class H(BaseHTTPRequestHandler):
         if p == "/login":
             return self._need_login()
         if p == "/logout":
+            # ★ 2026-12-03：会话已落盘，登出必须把服务端那条也删掉 ——
+            #   只清浏览器 Cookie 的话，那个 sid 在 30 天（记住设备）内仍然有效。
+            for part in self.headers.get("Cookie", "").split(";"):
+                k, _, v = part.strip().partition("=")
+                if k == "sid" and v:
+                    SESSION.pop(v, None)
+            _save_sessions()
             return self._redirect("/login", "sid=; Path=/; Max-Age=0")
         # ★ v2.3.0：客户端查询吊销名单（方案 B）
         #   放在登录校验**之前** —— 客户端没有后台会话。
@@ -957,15 +1045,20 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/login":
             pw = form.get("pw", "")
             if pw and hmac.compare_digest(pw, self._token()):
+                # ★ 2026-12-03：勾「记住这台设备」→ 30 天，并写进 sessions.json，
+                #   这样重启服务 / 重新部署都不会把人踢下线。
+                keep = bool(form.get("remember"))
+                ttl = SESSION_TTL_LONG if keep else SESSION_TTL
                 sid = secrets.token_urlsafe(24)
-                SESSION[sid] = time.time() + SESSION_TTL
+                SESSION[sid] = time.time() + ttl
+                _save_sessions()
                 return self._redirect(
-                    "/", f"sid={sid}; Path=/; HttpOnly; SameSite=Lax; Max-Age={SESSION_TTL}")
-            return self._send(200, page("登录", "<div class='card'>"
-                "<div class='err'>口令错误</div>"
-                "<form method='post' action='/login'>"
-                "<label>口令</label><input type='password' name='pw' autofocus>"
-                "<button>登录</button></form></div>"))
+                    "/",
+                    f"sid={sid}; Path=/; HttpOnly; SameSite=Lax; Max-Age={ttl}")
+            # 失败时把账号栏回填成刚提交的值 —— 浏览器下次自动填充要按
+            # 「账号」匹配，回填错了会一直填不上。
+            return self._send(200, page("登录", _login_form(
+                "口令错误", uname=form.get("u", ""), keep=True)))
         if not self._sess_ok():
             return self._need_login()
         if u.path == "/gen":
@@ -1964,6 +2057,7 @@ def main():
         print(f"已生成管理口令 → {TOKEN_FILE}")
     if not _secret():
         print("⚠️ 未配置 SPHDL_LIC_SECRET，无法生成授权码（仍可查询）")
+    _load_sessions()
     srv = ThreadingHTTPServer((BIND, PORT), H)
     print(f"发码后台监听 http://{BIND}:{PORT}（Ctrl-C 退出）")
     print(f"台账: {LEDGER}")
